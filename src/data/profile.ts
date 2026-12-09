@@ -1,0 +1,681 @@
+export type ProjectCategory = 'all' | 'ios' | 'sdks' | 'flutter';
+
+export type AppDomainCluster =
+  | 'all'
+  | 'commerce'
+  | 'on-demand'
+  | 'social'
+  | 'enterprise';
+
+export type SkillDomain =
+  | 'all'
+  | 'ios'
+  | 'flutter'
+  | 'architecture'
+  | 'frameworks'
+  | 'quality';
+
+export interface AppDomain {
+  id: string;
+  title: string;
+  examples: string;
+  cluster: Exclude<AppDomainCluster, 'all'>;
+  clusterLabel: string;
+}
+
+export interface ProfileInfo {
+  name: string;
+  role: string;
+  headline: string;
+  subheadline: string;
+  summary: string;
+  location: string;
+  email: string;
+  linkedinUrl: string;
+  linkedinLabel: string;
+  githubUrl: string;
+  githubLabel: string;
+  profilePhotoUrl: string;
+  ogImageRelativePath: string;
+  resumeRelativePath: string;
+  resumeFileName: string;
+}
+
+export interface LiveAppItem {
+  id: string;
+  appStoreId: string;
+  name: string;
+  tagline: string;
+  category: string;
+  platform: string;
+  version: string;
+  metricLabel: string;
+  metricValue: string;
+  description: string;
+  highlights: string[];
+  appStoreUrl: string;
+  iconRelativePath: string;
+  accentBg: string;
+}
+
+export interface ProofMetric {
+  value: string;
+  label: string;
+  detail: string;
+}
+
+export interface CaseStudy {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: Exclude<ProjectCategory, 'all'>;
+  categoryLabel: string;
+  timeframe: string;
+  impactMetric: string;
+  summary: string;
+  challenge: string;
+  architecture: string[];
+  outcomes: string[];
+  stack: string[];
+  codeTitle: string;
+  codeLanguage: string;
+  codeSnippet: string;
+  visualType: 'performance' | 'payments' | 'voip' | 'flutter';
+  featured?: boolean;
+}
+
+export interface ExperienceItem {
+  id: string;
+  role: string;
+  company: string;
+  period: string;
+  location: string;
+  highlight: string;
+  responsibilities: string[];
+  technologies: string[];
+}
+
+export interface EducationItem {
+  id: string;
+  degree: string;
+  institution: string;
+  period: string;
+}
+
+export interface SkillGroup {
+  id: string;
+  title: string;
+  domain: Exclude<SkillDomain, 'all'>;
+  skills: string[];
+}
+
+export const PROFILE: ProfileInfo = {
+  name: 'Mahesh Giri',
+  role: 'Senior iOS & Flutter Developer',
+  headline: 'Building fast, resilient iOS and Flutter apps for the App Store.',
+  subheadline:
+    '6+ years crafting native Swift, SwiftUI, and UIKit applications alongside cross-platform Flutter modules—engineered for smooth concurrency, clean architecture, and reliable releases.',
+  summary:
+    'Software Developer with 6+ years of experience in native iOS development and 1+ year of hands-on Flutter experience. Specialized in MVVM architecture, Swift Concurrency, memory profiling, payment and authentication SDK integrations, automated XCTest coverage, and Fastlane CI/CD release workflows.',
+  location: 'Mohali, Punjab, India',
+  email: 'maheshgiri700@gmail.com',
+  linkedinUrl: 'https://www.linkedin.com/in/mahesh-g-181a802a0',
+  linkedinLabel: 'linkedin.com/in/mahesh-g-181a802a0',
+  githubUrl: 'https://github.com/mahesh-giri-demo',
+  githubLabel: 'github.com/mahesh-giri-demo',
+  profilePhotoUrl: '/src/assets/images/developer_profile_portrait_1796841110423.jpg',
+  ogImageRelativePath: 'og-share-card.jpg',
+  resumeRelativePath: 'assets/aistudio/Mahesh_Giri_iOS_Developer_Resume-4_81d7aba1.pdf',
+  resumeFileName: 'Mahesh_Giri_iOS_Developer_Resume.pdf',
+};
+
+export const PROOF_METRICS: ProofMetric[] = [
+  {
+    value: '6+ yrs',
+    label: 'Native iOS Engineering',
+    detail: 'Swift, SwiftUI, UIKit & Xcode since Jan 2020',
+  },
+  {
+    value: '4 Live',
+    label: 'Apps on Apple App Store',
+    detail: 'ZenCabs, Tryfineline, Homeland Group & Amartex',
+  },
+  {
+    value: '25%',
+    label: 'Faster App Load Time',
+    detail: 'Measured via Instruments & concurrency tuning',
+  },
+  {
+    value: '16',
+    label: 'App Domains Shipped',
+    detail: 'FinTech, E-commerce, Mobility, VoIP & IoT',
+  },
+];
+
+export const LIVE_APP_STORE_APPS: LiveAppItem[] = [
+  {
+    id: 'zencabs',
+    appStoreId: '6756565855',
+    name: 'ZenCabs',
+    tagline: 'Modern cab booking & airport transfers',
+    category: 'Travel & Mobility',
+    platform: 'iOS · Live',
+    version: 'v1.4',
+    metricLabel: 'App Store Rating',
+    metricValue: '5.0 ★',
+    description:
+      'On-demand taxi and city ride booking experience built for reliable daily commuting, airport transfers, live trip tracking, and smooth fare checkout.',
+    highlights: ['Live Ride Tracking', 'Booking Flows', 'Push Notifications', 'Payment Integration'],
+    appStoreUrl: 'https://apps.apple.com/us/app/zencabs/id6756565855',
+    iconRelativePath: 'assets/apps/zencabs.jpg',
+    accentBg: 'from-sky-500/15 to-blue-600/10',
+  },
+  {
+    id: 'tryfineline',
+    appStoreId: '6760689793',
+    name: 'Tryfineline',
+    tagline: 'Risk-free fineline tattoo exploration',
+    category: 'Lifestyle & Media',
+    platform: 'iOS · Live',
+    version: 'v1.0',
+    metricLabel: 'Release Storefront',
+    metricValue: 'iOS App Store',
+    description:
+      'Creative lifestyle iOS app built alongside a London-based fineline tattoo artist, enabling users to explore, customize, and preview delicate tattoo designs effortlessly.',
+    highlights: ['Visual Preview UX', 'Media Handling', 'Smooth Gestures', 'Clean Swift UI'],
+    appStoreUrl: 'https://apps.apple.com/in/app/tryfineline/id6760689793',
+    iconRelativePath: 'assets/apps/tryfineline.jpg',
+    accentBg: 'from-indigo-500/15 to-slate-500/10',
+  },
+  {
+    id: 'homeland-group',
+    appStoreId: '1487779042',
+    name: 'Homeland Group',
+    tagline: 'Real estate CRM & broker pipeline suite',
+    category: 'Business & Real Estate',
+    platform: 'iOS · Live',
+    version: 'v6.0.24',
+    metricLabel: 'Production Maturity',
+    metricValue: '6+ Yrs Live',
+    description:
+      'Enterprise broker productivity and real estate lead management platform supporting project tracking, contact pipelines, opportunity nurturing, and real-time analytics.',
+    highlights: ['Lead & Pipeline CRM', 'RESTful API Sync', 'Role Workflows', 'Long-Term Releases'],
+    appStoreUrl: 'https://apps.apple.com/us/app/homeland-group/id1487779042',
+    iconRelativePath: 'assets/apps/homeland-group.jpg',
+    accentBg: 'from-blue-600/15 to-cyan-500/10',
+  },
+  {
+    id: 'amartex',
+    appStoreId: '1511308507',
+    name: 'Amartex',
+    tagline: 'One-stop grocery & daily essentials store',
+    category: 'Shopping & Delivery',
+    platform: 'iOS · Live',
+    version: 'v4.0.3',
+    metricLabel: 'User Reviews',
+    metricValue: '61 Ratings',
+    description:
+      'High-catalog e-commerce and grocery delivery app delivering daily staples, household goods, and personal care items straight to customers’ doorsteps.',
+    highlights: ['Catalog & Cart Engine', 'Checkout Payments', 'Order Tracking', 'Core Data Caching'],
+    appStoreUrl: 'https://apps.apple.com/in/app/amartex/id1511308507',
+    iconRelativePath: 'assets/apps/amartex.jpg',
+    accentBg: 'from-teal-500/15 to-sky-500/10',
+  },
+];
+
+export const CASE_STUDIES: CaseStudy[] = [
+  {
+    id: 'concurrency-launch-optimization',
+    title: 'Cold-Start & Concurrency Modernization',
+    subtitle: '25% faster launch times and zero retain-cycle regressions across production iOS builds',
+    category: 'ios',
+    categoryLabel: 'Native iOS',
+    timeframe: 'ToXSL Technologies · 2024 – Present',
+    impactMetric: '25% faster app loading & higher crash-free stability',
+    summary:
+      'Refactored legacy completion-handler networking and blocking main-thread initialization into structured Swift Concurrency with Instruments-backed profiling.',
+    challenge:
+      'Production iOS modules accumulated nested GCD callbacks, redundant startup API calls, and subtle ARC retain cycles that degraded cold-start responsiveness and memory stability on mid-tier devices.',
+    architecture: [
+      'Migrated asynchronous data pipelines to Swift async/await and structured TaskGroups with cancellation propagation.',
+      'Audited object graphs using Xcode Instruments (Time Profiler & Leaks) to eliminate strong reference cycles across Combine subscriptions and delegates.',
+      'Enforced clean MVVM boundaries with protocol-oriented repositories and deterministic XCTest unit coverage.',
+    ],
+    outcomes: [
+      '25% reduction in average app loading time and improved runtime stability.',
+      'Established reusable SwiftLint and SwiftFormat rules for junior developer mentorship.',
+      'Automated regression checks through XCTest and XCUITest suites before TestFlight builds.',
+    ],
+    stack: ['Swift', 'SwiftUI', 'UIKit', 'Swift Concurrency', 'Combine', 'Instruments', 'XCTest'],
+    codeTitle: 'DashboardBootstrapLoader.swift',
+    codeLanguage: 'Swift',
+    codeSnippet: `actor DashboardBootstrapLoader {
+  private let session: URLSession
+  private let store: CoreDataCache
+
+  func loadInitialState() async throws -> AppSnapshot {
+    async let profile = fetchProfile()
+    async let config = fetchFeatureFlags()
+    let (user, flags) = try await (profile, config)
+    await store.persist(user: user, flags: flags)
+    return AppSnapshot(user: user, flags: flags)
+  }
+}`,
+    visualType: 'performance',
+    featured: true,
+  },
+  {
+    id: 'unified-payments-auth-sdk',
+    title: 'Multi-Gateway Payments & Identity Layer',
+    subtitle: 'Modular checkout and social sign-in abstraction spanning Stripe, Razorpay, PayPal, PayU & StoreKit',
+    category: 'sdks',
+    categoryLabel: 'Payments & SDKs',
+    timeframe: 'iOS SDK Architecture · Production',
+    impactMetric: '5 payment & 4 social identity providers behind one protocol',
+    summary:
+      'Engineered a clean SDK adapter layer unifying Apple/Google/Facebook/LinkedIn authentication and multi-region payment providers with Keychain-backed credential security.',
+    challenge:
+      'Integrating regional and global payment gateways alongside multiple OAuth providers often scatters third-party SDK dependencies directly into view controllers, making maintenance and testing fragile.',
+    architecture: [
+      'Designed provider-agnostic PaymentGateway and AuthSession protocols isolating Stripe, Razorpay, PayPal, PayU, and StoreKit.',
+      'Secured tokens and session metadata in Apple Keychain with strict Codable error mapping for network and multipart requests.',
+      'Built decoupled Swift Package Manager modules enabling fast preview builds and mockable checkout tests.',
+    ],
+    outcomes: [
+      'Swappable payment rails per market without altering UI presentation flows.',
+      'Unified error recovery and retry handling across Alamofire and URLSession transports.',
+      'Clean onboarding flows supporting Sign in with Apple, Google, Facebook, and LinkedIn.',
+    ],
+    stack: ['StoreKit', 'Stripe', 'Razorpay', 'PayPal', 'PayU', 'Keychain', 'Alamofire', 'SPM'],
+    codeTitle: 'PaymentCoordinator.swift',
+    codeLanguage: 'Swift',
+    codeSnippet: `protocol PaymentGateway {
+  func authorize(order: CheckoutOrder) async throws -> PaymentReceipt
+}
+
+@MainActor
+final class CheckoutViewModel: ObservableObject {
+  private let gateway: PaymentGateway
+  @Published private(set) var state: CheckoutState = .idle
+
+  func submit(_ order: CheckoutOrder) async {
+    state = .processing
+    do {
+      let receipt = try await gateway.authorize(order: order)
+      state = .completed(receipt.referenceID)
+    } catch {
+      state = .failed(error.localizedDescription)
+    }
+  }
+}`,
+    visualType: 'payments',
+  },
+  {
+    id: 'voip-callkit-push-engine',
+    title: 'Real-Time CallKit & PushKit Engine',
+    subtitle: 'Native lock-screen calling, APNs delivery, and offline-first Core Data state sync',
+    category: 'ios',
+    categoryLabel: 'Apple Frameworks',
+    timeframe: 'Native iOS · Apple Frameworks',
+    impactMetric: 'System-native incoming call UX with resilient background wakeups',
+    summary:
+      'Implemented Apple CallKit, PushKit, and APNs pipelines paired with Combine streams and Core Data persistence so real-time communication remains reliable even from suspended states.',
+    challenge:
+      'VoIP notifications require strict adherence to Apple PushKit lifecycle rules—failing to report an incoming call immediately triggers iOS termination penalties.',
+    architecture: [
+      'Wired PKPushRegistry delegates to report incoming calls synchronously into CXProvider before media negotiation completes.',
+      'Coordinated audio session activation and call state transitions via reactive Combine publishers.',
+      'Persisted call history and message payloads locally in Core Data with background context merges.',
+    ],
+    outcomes: [
+      'Compliant PushKit-to-CallKit handoff with native lock-screen and Bluetooth routing support.',
+      'Zero dropped notification payloads during foreground/background app transitions.',
+      'Clean separation of signaling, persistence, and SwiftUI/UIKit call controls.',
+    ],
+    stack: ['CallKit', 'PushKit', 'APNs', 'Combine', 'Core Data', 'Firebase', 'Kingfisher'],
+    codeTitle: 'VoIPPushHandler.swift',
+    codeLanguage: 'Swift',
+    codeSnippet: `func pushRegistry(
+  _ registry: PKPushRegistry,
+  didReceiveIncomingPushWith payload: PKPushPayload,
+  for type: PKPushType,
+  completion: @escaping () -> Void
+) {
+  guard type == .voIP, let call = CallPayload(payload.dictionaryPayload) else {
+    return completion()
+  }
+  callProvider.reportIncomingCall(uuid: call.id, handle: call.callerName) { _ in
+    completion()
+  }
+}`,
+    visualType: 'voip',
+  },
+  {
+    id: 'flutter-getx-release-pipeline',
+    title: 'Cross-Platform Flutter & Automated CI/CD',
+    subtitle: 'Shared mobile feature delivery with Dart, GetX state management, Fastlane, and GitHub Actions',
+    category: 'flutter',
+    categoryLabel: 'Flutter & CI/CD',
+    timeframe: 'ToXSL Technologies · 2024 – Present',
+    impactMetric: 'Repeatable TestFlight & App Store delivery with zero manual signing friction',
+    summary:
+      'Contributed cross-platform Flutter application modules using GetX dependency injection and navigation, backed by automated Fastlane + GitHub Actions release lanes.',
+    challenge:
+      'Delivering cohesive user journeys across iOS and Android while keeping signing certificates, TestFlight distribution, and App Store Connect uploads predictable across teams.',
+    architecture: [
+      'Structured Flutter feature modules with GetX controllers, lazy bindings, and clean repository contracts.',
+      'Automated lint, unit/UI test execution, IPA archiving, and TestFlight uploads using Fastlane and GitHub Actions.',
+      'Integrated Firebase services and RESTful multipart upload flows with structured API error states.',
+    ],
+    outcomes: [
+      'Consistent cross-platform navigation and reactive UI state across iOS and Android.',
+      'Streamlined release cadence to TestFlight and App Store Connect via versioned CI pipelines.',
+      'Shared engineering standards across native iOS and Flutter contributors.',
+    ],
+    stack: ['Flutter', 'Dart', 'GetX', 'Fastlane', 'GitHub Actions', 'TestFlight', 'App Store Connect'],
+    codeTitle: 'feature_binding.dart',
+    codeLanguage: 'Dart',
+    codeSnippet: `class OrdersBinding extends Bindings {
+  @override
+  void dependencies() {
+    Get.lazyPut<OrdersRepository>(() => RemoteOrdersRepository(Get.find()));
+    Get.lazyPut<OrdersController>(() => OrdersController(Get.find()));
+  }
+}`,
+    visualType: 'flutter',
+    featured: true,
+  },
+];
+
+export const EXPERIENCE: ExperienceItem[] = [
+  {
+    id: 'toxsl-technologies',
+    role: 'iOS & Flutter Developer',
+    company: 'ToXSL Technologies',
+    period: 'Dec 2023 – Present',
+    location: 'Mohali, Punjab',
+    highlight: 'Contributed to a 25% improvement in app loading times and overall production stability.',
+    responsibilities: [
+      'Work with cross-functional teams to translate product requirements into clean interface designs and native iOS features backed by RESTful API integrations.',
+      'Optimize application code, resolve production defects, and expand unit testing—driving a 25% improvement in app loading times and overall stability.',
+      'Mentor junior developers through code reviews, architectural guidance, and consistent coding standards to keep project delivery on schedule.',
+      'Integrate third-party SDKs and external services, including social authentication (Apple, Google, Facebook, LinkedIn) and payment gateways (Stripe, PayPal, Razorpay, PayU).',
+      'Contribute to cross-platform Flutter development (~1 year hands-on) using Dart and GetX for state management, dependency injection, and navigation.',
+      'Apply Swift Concurrency, GCD, Combine, and ARC memory principles while developing, debugging, and maintaining native iOS modules.',
+      'Author XCTest/XCUITest coverage, profile memory and CPU with Instruments, automate builds with Fastlane, and support App Store deployments.',
+    ],
+    technologies: [
+      'Swift',
+      'SwiftUI',
+      'UIKit',
+      'Swift Concurrency',
+      'Combine',
+      'Flutter',
+      'Dart',
+      'GetX',
+      'Fastlane',
+      'Instruments',
+    ],
+  },
+  {
+    id: 'zapbuild-technologies',
+    role: 'iOS Developer',
+    company: 'Zapbuild Technologies',
+    period: 'Jan 2020 – Dec 2023',
+    location: 'Mohali, Punjab',
+    highlight: '4 years of full-lifecycle native iOS application engineering, refactoring, and delivery.',
+    responsibilities: [
+      'Contributed to the design, development, and ongoing maintenance of native iOS applications alongside senior engineers and product teams.',
+      'Wrote and maintained clean, modular, readable Swift code following established software architecture and separation-of-concerns practices.',
+      'Enhanced existing application modules, investigated reported issues, fixed defects, and optimized performance for long-term maintainability.',
+      'Collaborated directly with developers and stakeholders to ship regular application updates and resolve complex implementation issues.',
+    ],
+    technologies: ['Swift', 'UIKit', 'iOS SDK', 'MVVM', 'Alamofire', 'Core Data', 'APNs', 'Git'],
+  },
+];
+
+export const EDUCATION: EducationItem[] = [
+  {
+    id: 'mca-ptu',
+    degree: 'Master of Computer Applications (MCA)',
+    institution: 'Punjab Technical University',
+    period: 'Jun 2018 – Jun 2020',
+  },
+  {
+    id: 'bca-ptu',
+    degree: 'Bachelor of Computer Applications (BCA)',
+    institution: 'Punjab Technical University',
+    period: 'Jun 2015 – Jun 2018',
+  },
+];
+
+export const CORE_COMPETENCIES: string[] = [
+  'Native & Cross-Platform Development',
+  'Feature Ownership',
+  'API & SDK Integration',
+  'Architecture & Code Reviews',
+  'Performance Optimization',
+  'Automated Testing',
+  'Release Management',
+  'Technical Mentoring',
+];
+
+export const SKILL_GROUPS: SkillGroup[] = [
+  {
+    id: 'languages',
+    title: 'Programming Languages',
+    domain: 'ios',
+    skills: ['Swift', 'Dart'],
+  },
+  {
+    id: 'native-ios',
+    title: 'Native iOS Development',
+    domain: 'ios',
+    skills: ['iOS SDK', 'SwiftUI', 'UIKit', 'Xcode', 'Swift Package Manager (SPM)'],
+  },
+  {
+    id: 'flutter',
+    title: 'Flutter Development',
+    domain: 'flutter',
+    skills: ['Flutter', 'GetX State Management', 'Dependency Management', 'Navigation'],
+  },
+  {
+    id: 'architecture',
+    title: 'Architecture & Design',
+    domain: 'architecture',
+    skills: [
+      'MVVM',
+      'Modular Architecture',
+      'Reusable Components',
+      'Separation of Concerns',
+      'Clean Code Principles',
+    ],
+  },
+  {
+    id: 'concurrency',
+    title: 'Concurrency & Memory',
+    domain: 'ios',
+    skills: [
+      'Swift Concurrency',
+      'async/await',
+      'Grand Central Dispatch (GCD)',
+      'Combine',
+      'ARC',
+      'Retain-Cycle Management',
+    ],
+  },
+  {
+    id: 'networking',
+    title: 'Networking & Data Handling',
+    domain: 'architecture',
+    skills: [
+      'Alamofire',
+      'URLSession',
+      'RESTful APIs',
+      'JSON Parsing / Codable',
+      'Data Mapping',
+      'API Error Handling',
+      'Multipart & File Uploads',
+    ],
+  },
+  {
+    id: 'persistence',
+    title: 'Persistence & Security',
+    domain: 'architecture',
+    skills: ['Core Data', 'Keychain', 'Secure Credential Storage'],
+  },
+  {
+    id: 'apple-frameworks',
+    title: 'Apple Frameworks & Services',
+    domain: 'frameworks',
+    skills: ['APNs', 'PushKit', 'CallKit', 'StoreKit', 'App Store Connect', 'TestFlight'],
+  },
+  {
+    id: 'third-party',
+    title: 'Third-Party Integrations',
+    domain: 'frameworks',
+    skills: [
+      'Firebase',
+      'Sign in with Apple',
+      'Google, Facebook & LinkedIn Sign-In',
+      'Stripe',
+      'PayPal',
+      'Razorpay',
+      'PayU',
+      'Kingfisher',
+    ],
+  },
+  {
+    id: 'testing-release',
+    title: 'Testing, Performance & Release',
+    domain: 'quality',
+    skills: [
+      'XCTest',
+      'XCUITest',
+      'Unit Testing & UI Automation',
+      'Instruments Profiling',
+      'Fastlane',
+      'App Store Deployment',
+      'CI/CD & GitHub Actions',
+      'Git & SVN',
+      'SwiftLint, SwiftFormat & SwiftGen',
+      'Sourcetree, Jira, Trello & Postman',
+    ],
+  },
+];
+
+export const APP_DOMAINS: AppDomain[] = [
+  {
+    id: 'ecommerce-shopping',
+    title: 'E-commerce & Shopping',
+    examples: 'Online shopping, product listing, checkout',
+    cluster: 'commerce',
+    clusterLabel: 'Commerce & Finance',
+  },
+  {
+    id: 'social-networking',
+    title: 'Social Networking',
+    examples: 'Social media, chat, communities',
+    cluster: 'social',
+    clusterLabel: 'Social & Lifestyle',
+  },
+  {
+    id: 'fintech-banking',
+    title: 'FinTech & Banking',
+    examples: 'Digital payments, banking, wallets',
+    cluster: 'commerce',
+    clusterLabel: 'Commerce & Finance',
+  },
+  {
+    id: 'healthcare-fitness',
+    title: 'Healthcare & Fitness',
+    examples: 'Doctor booking, fitness tracking',
+    cluster: 'social',
+    clusterLabel: 'Social & Lifestyle',
+  },
+  {
+    id: 'education-elearning',
+    title: 'Education & E-learning',
+    examples: 'Online courses, learning platforms',
+    cluster: 'enterprise',
+    clusterLabel: 'Enterprise & IoT',
+  },
+  {
+    id: 'travel-hospitality',
+    title: 'Travel & Hospitality',
+    examples: 'Hotel booking, flight booking',
+    cluster: 'commerce',
+    clusterLabel: 'Commerce & Finance',
+  },
+  {
+    id: 'food-grocery-delivery',
+    title: 'Food & Grocery Delivery',
+    examples: 'Food ordering, grocery delivery',
+    cluster: 'on-demand',
+    clusterLabel: 'On-Demand & Mobility',
+  },
+  {
+    id: 'transportation-mobility',
+    title: 'Transportation & Mobility',
+    examples: 'Cab booking, ride sharing',
+    cluster: 'on-demand',
+    clusterLabel: 'On-Demand & Mobility',
+  },
+  {
+    id: 'logistics-delivery',
+    title: 'Logistics & Delivery',
+    examples: 'Parcel tracking, delivery management',
+    cluster: 'on-demand',
+    clusterLabel: 'On-Demand & Mobility',
+  },
+  {
+    id: 'entertainment-media',
+    title: 'Entertainment & Media',
+    examples: 'Music, video streaming',
+    cluster: 'social',
+    clusterLabel: 'Social & Lifestyle',
+  },
+  {
+    id: 'real-estate',
+    title: 'Real Estate',
+    examples: 'Property listing, property management',
+    cluster: 'commerce',
+    clusterLabel: 'Commerce & Finance',
+  },
+  {
+    id: 'business-productivity',
+    title: 'Business & Productivity',
+    examples: 'CRM, project management, ERP',
+    cluster: 'enterprise',
+    clusterLabel: 'Enterprise & IoT',
+  },
+  {
+    id: 'communication',
+    title: 'Communication',
+    examples: 'Video calling, messaging, VoIP',
+    cluster: 'social',
+    clusterLabel: 'Social & Lifestyle',
+  },
+  {
+    id: 'utility-tools',
+    title: 'Utility & Tools',
+    examples: 'QR scanner, PDF tools, file sharing',
+    cluster: 'enterprise',
+    clusterLabel: 'Enterprise & IoT',
+  },
+  {
+    id: 'iot-smart-devices',
+    title: 'IoT & Smart Devices',
+    examples: 'Smart home, device management',
+    cluster: 'enterprise',
+    clusterLabel: 'Enterprise & IoT',
+  },
+  {
+    id: 'automotive',
+    title: 'Automotive',
+    examples: 'Vehicle tracking, smart parking',
+    cluster: 'on-demand',
+    clusterLabel: 'On-Demand & Mobility',
+  },
+];
+

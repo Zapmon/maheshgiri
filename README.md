@@ -1,11 +1,26 @@
-<div align="center">
+# Mahesh Giri — Senior iOS & Flutter Developer Portfolio
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Static React + Vite + Tailwind portfolio ready for one-click GitHub Pages deployment.
 
-  <h1>Built with AI Studio</h2>
+## Customize Before Publishing
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+All personal links, contact details, experience entries, case studies, and skills live in one file:
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- Edit `src/data/profile.ts` to update your real email, phone number, GitHub URL, LinkedIn URL, or App Store links.
+- Replace the PDF inside `public/assets/aistudio/` (and update `resumeRelativePath` in `src/data/profile.ts`) whenever you update your resume.
 
-</div>
+## Deploy to GitHub Pages (Public Link)
+
+1. Push this project to a GitHub repository (branch `main`).
+2. Open **Settings → Pages** in your GitHub repository.
+3. Under **Build and deployment → Source**, select **GitHub Actions**.
+4. Push any commit to `main` (or run the **Deploy Portfolio to GitHub Pages** workflow manually from the **Actions** tab).
+5. Your public portfolio link (`https://<your-username>.github.io/<repo-name>/`) will be live automatically.
+
+## Local Development
+
+```bash
+npm install
+npm run dev
+npm run build
+```
