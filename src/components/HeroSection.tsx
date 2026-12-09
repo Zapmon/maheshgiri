@@ -48,6 +48,8 @@ const MARQUEE_ITEMS = [
   'Flutter & GetX',
   'CallKit & PushKit',
   'StoreKit & Stripe',
+  'IoT Smart Home & Office',
+  'Amazon Alexa Skills',
   'Core Data & Keychain',
   'Instruments Profiling',
   'XCTest & XCUITest',
@@ -100,7 +102,7 @@ export function HeroSection({ resumeHref, theme, onChangeTheme }: HeroSectionPro
               </p>
 
               <p className="mt-5 text-xs sm:text-[13px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
-                Swift · SwiftUI · UIKit · Flutter · GetX · CallKit · StoreKit · Fastlane CI/CD
+                Swift · SwiftUI · UIKit · Flutter · GetX · IoT &amp; Alexa Skills · CallKit · StoreKit · Fastlane CI/CD
               </p>
             </div>
 

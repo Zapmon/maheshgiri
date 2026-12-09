@@ -114,9 +114,9 @@ export const PROFILE: ProfileInfo = {
   role: 'Senior iOS & Flutter Developer',
   headline: 'Building fast, resilient iOS and Flutter apps for the App Store.',
   subheadline:
-    '6+ years crafting native Swift, SwiftUI, and UIKit applications alongside cross-platform Flutter modules—engineered for smooth concurrency, clean architecture, and reliable releases.',
+    '6+ years crafting native Swift, SwiftUI, and UIKit applications alongside Flutter modules and IoT Smart Home, Smart Office & Amazon Alexa Skills integrations—engineered for smooth concurrency and reliable releases.',
   summary:
-    'Software Developer with 6+ years of experience in native iOS development and 1+ year of hands-on Flutter experience. Specialized in MVVM architecture, Swift Concurrency, memory profiling, payment and authentication SDK integrations, automated XCTest coverage, and Fastlane CI/CD release workflows.',
+    'Senior iOS Developer with 6+ years of experience building and maintaining mobile applications using Swift, SwiftUI, and UIKit. Hands-on with Swift Concurrency, GCD, Combine, ARC, Core Data, Keychain, API and SDK integration, automated testing, performance profiling, and App Store releases—plus ~1 year of Flutter (Dart, GetX) and IoT Smart Home, Smart Office, and Amazon Alexa Skills integration.',
   location: 'Mohali, Punjab, India',
   email: 'maheshgiri700@gmail.com',
   linkedinUrl: 'https://www.linkedin.com/in/mahesh-g-181a802a0',
@@ -125,8 +125,8 @@ export const PROFILE: ProfileInfo = {
   githubLabel: 'github.com/zapmon',
   profilePhotoUrl: '/src/assets/images/developer_profile_portrait_1796841110423.jpg',
   ogImageRelativePath: 'og-share-card.jpg',
-  resumeRelativePath: 'assets/aistudio/Mahesh_Giri_iOS_Developer_Resume-4_81d7aba1.pdf',
-  resumeFileName: 'Mahesh_Giri_iOS_Developer_Resume.pdf',
+  resumeRelativePath: 'assets/aistudio/Mahesh_Giri_Senior_iOS_Developer_Resume_4b14e1c9.pdf',
+  resumeFileName: 'Mahesh_Giri_Senior_iOS_Developer_Resume.pdf',
 };
 
 export const PROOF_METRICS: ProofMetric[] = [
@@ -394,15 +394,15 @@ export const EXPERIENCE: ExperienceItem[] = [
     company: 'ToXSL Technologies',
     period: 'Dec 2023 – Present',
     location: 'Mohali, Punjab',
-    highlight: 'Contributed to a 25% improvement in app loading times and overall production stability.',
+    highlight:
+      '25% improvement in app loading times, plus IoT Smart Home/Office and Amazon Alexa Skills delivery.',
     responsibilities: [
-      'Work with cross-functional teams to translate product requirements into clean interface designs and native iOS features backed by RESTful API integrations.',
-      'Optimize application code, resolve production defects, and expand unit testing—driving a 25% improvement in app loading times and overall stability.',
-      'Mentor junior developers through code reviews, architectural guidance, and consistent coding standards to keep project delivery on schedule.',
-      'Integrate third-party SDKs and external services, including social authentication (Apple, Google, Facebook, LinkedIn) and payment gateways (Stripe, PayPal, Razorpay, PayU).',
-      'Contribute to cross-platform Flutter development (~1 year hands-on) using Dart and GetX for state management, dependency injection, and navigation.',
-      'Apply Swift Concurrency, GCD, Combine, and ARC memory principles while developing, debugging, and maintaining native iOS modules.',
-      'Author XCTest/XCUITest coverage, profile memory and CPU with Instruments, automate builds with Fastlane, and support App Store deployments.',
+      'Develop and maintain native iOS features using Swift, SwiftUI, and UIKit; collaborate with cross-functional teams on requirements, user interfaces, REST APIs, data mapping, and third-party SDKs.',
+      'Build cross-platform Flutter features using Dart and GetX (~1 year of hands-on Flutter development within the current role).',
+      'Contribute to IoT-enabled Smart Home and Smart Office applications and integrate Amazon Alexa Skills for voice-assisted smart-environment and device-control workflows.',
+      'Improve performance and stability through optimization, debugging, defect resolution, and testing—contributing to a reported 25% improvement in app loading times.',
+      'Apply XCTest and XCUITest, investigate runtime and memory issues with Xcode Instruments, and run Fastlane / App Store Connect release workflows.',
+      'Collaborate across engineering teams and mentor junior developers on implementation approaches, coding standards, and timely delivery.',
     ],
     technologies: [
       'Swift',
@@ -413,6 +413,8 @@ export const EXPERIENCE: ExperienceItem[] = [
       'Flutter',
       'Dart',
       'GetX',
+      'IoT & Smart Home',
+      'Amazon Alexa Skills',
       'Fastlane',
       'Instruments',
     ],
@@ -423,12 +425,12 @@ export const EXPERIENCE: ExperienceItem[] = [
     company: 'Zapbuild Technologies',
     period: 'Jan 2020 – Dec 2023',
     location: 'Mohali, Punjab',
-    highlight: '4 years of full-lifecycle native iOS application engineering, refactoring, and delivery.',
+    highlight: '4 years of full-lifecycle native iOS application engineering, debugging, and optimization.',
     responsibilities: [
-      'Contributed to the design, development, and ongoing maintenance of native iOS applications alongside senior engineers and product teams.',
-      'Wrote and maintained clean, modular, readable Swift code following established software architecture and separation-of-concerns practices.',
-      'Enhanced existing application modules, investigated reported issues, fixed defects, and optimized performance for long-term maintainability.',
-      'Collaborated directly with developers and stakeholders to ship regular application updates and resolve complex implementation issues.',
+      'Collaborated with senior developers and project stakeholders to translate product requirements into native iOS application features and supported ongoing development and maintenance.',
+      'Modified and modernized existing iOS codebases to correct defects, debug complex runtime issues, and optimize code for efficiency, maintainability, and reliable production operation.',
+      'Wrote clean, modular Swift code adhering to MVVM architecture, separation of concerns, and long-term codebase health.',
+      'Delivered regular production updates with RESTful API integrations, Core Data persistence, and push notification support.',
     ],
     technologies: ['Swift', 'UIKit', 'iOS SDK', 'MVVM', 'Alamofire', 'Core Data', 'APNs', 'Git'],
   },
@@ -546,6 +548,17 @@ export const SKILL_GROUPS: SkillGroup[] = [
     ],
   },
   {
+    id: 'iot-voice',
+    title: 'IoT & Voice Ecosystems',
+    domain: 'frameworks',
+    skills: [
+      'Smart Home Applications',
+      'Smart Office Applications',
+      'IoT Mobile Integration',
+      'Amazon Alexa Skills Integration',
+    ],
+  },
+  {
     id: 'testing-release',
     title: 'Testing, Performance & Release',
     domain: 'quality',
@@ -559,7 +572,7 @@ export const SKILL_GROUPS: SkillGroup[] = [
       'CI/CD & GitHub Actions',
       'Git & SVN',
       'SwiftLint, SwiftFormat & SwiftGen',
-      'Sourcetree, Jira, Trello & Postman',
+      'Jira, Trello & Postman',
     ],
   },
 ];
@@ -666,7 +679,7 @@ export const APP_DOMAINS: AppDomain[] = [
   {
     id: 'iot-smart-devices',
     title: 'IoT & Smart Devices',
-    examples: 'Smart home, device management',
+    examples: 'Smart home, smart office, device management, Amazon Alexa Skills',
     cluster: 'enterprise',
     clusterLabel: 'Enterprise & IoT',
   },

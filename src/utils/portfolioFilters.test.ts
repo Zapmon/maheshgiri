@@ -77,12 +77,20 @@ test('filterAppDomains exposes all 16 user domains and filters cleanly by indust
 });
 
 test('filterSkillGroups filters by domain tab and case-insensitive keyword query', () => {
-  assert.equal(filterSkillGroups(SKILL_GROUPS, 'all', '').length, 10);
+  assert.equal(filterSkillGroups(SKILL_GROUPS, 'all', '').length, 11);
+  assert.equal(
+    PROFILE.resumeRelativePath,
+    'assets/aistudio/Mahesh_Giri_Senior_iOS_Developer_Resume_4b14e1c9.pdf'
+  );
 
   const fastlaneMatches = filterSkillGroups(SKILL_GROUPS, 'all', 'fastlane');
   assert.equal(fastlaneMatches.length, 1);
   assert.equal(fastlaneMatches[0].id, 'testing-release');
   assert.deepEqual(fastlaneMatches[0].skills, ['Fastlane']);
+
+  const alexaMatches = filterSkillGroups(SKILL_GROUPS, 'frameworks', 'alexa');
+  assert.equal(alexaMatches.length, 1);
+  assert.equal(alexaMatches[0].id, 'iot-voice');
 
   const swiftuiInIos = filterSkillGroups(SKILL_GROUPS, 'ios', 'SwiftUI');
   assert.equal(swiftuiInIos.length, 1);
