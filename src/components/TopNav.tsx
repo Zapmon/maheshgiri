@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { ArrowDownToLine, Menu, X } from 'lucide-react';
 import { PROFILE } from '../data/profile';
-import type { ThemeMode } from '../utils/theme';
+import type { ThemePreference } from '../utils/theme';
 import { ThemeToggle } from './ThemeToggle';
 
 interface TopNavProps {
   resumeHref: string;
-  theme: ThemeMode;
-  onChangeTheme: (theme: ThemeMode) => void;
+  theme: ThemePreference;
+  onChangeTheme: (theme: ThemePreference) => void;
 }
 
 const NAV_LINKS = [

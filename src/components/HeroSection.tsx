@@ -14,13 +14,13 @@ import {
   Wifi,
 } from 'lucide-react';
 import { PROFILE, PROOF_METRICS } from '../data/profile';
-import type { ThemeMode } from '../utils/theme';
+import type { ThemePreference } from '../utils/theme';
 import { ThemeToggle } from './ThemeToggle';
 
 interface HeroSectionProps {
   resumeHref: string;
-  theme: ThemeMode;
-  onChangeTheme: (theme: ThemeMode) => void;
+  theme: ThemePreference;
+  onChangeTheme: (theme: ThemePreference) => void;
 }
 
 type PreviewMode = 'profiler' | 'checkout' | 'callkit';
@@ -133,7 +133,7 @@ export function HeroSection({ resumeHref, theme, onChangeTheme }: HeroSectionPro
           >
             <div className="flex items-center justify-between gap-3 px-1">
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Cupertino Theme
+                Appearance
               </span>
               <ThemeToggle theme={theme} onChange={onChangeTheme} compact />
             </div>

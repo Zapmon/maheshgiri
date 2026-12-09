@@ -4,6 +4,7 @@ import {
   APP_DOMAINS,
   CASE_STUDIES,
   LIVE_APP_STORE_APPS,
+  PROFILE,
   SKILL_GROUPS,
 } from '../data/profile';
 import {
@@ -16,7 +17,7 @@ import {
   resolvePublicAssetUrl,
   validateContactForm,
 } from './portfolioFilters';
-import { resolveInitialTheme, toggleThemeMode } from './theme';
+import { parseThemePreference, resolveEffectiveTheme } from './theme';
 
 test('filterCaseStudies returns all items for "all" and narrows accurately by category', () => {
   assert.equal(filterCaseStudies(CASE_STUDIES, 'all').length, CASE_STUDIES.length);
@@ -43,14 +44,20 @@ test('LIVE_APP_STORE_APPS exposes all 4 shipped Apple App Store listings with va
   );
 });
 
-test('theme helpers honor explicit stored preference and fall back cleanly to system preference', () => {
-  assert.equal(resolveInitialTheme('dark', false), 'dark');
-  assert.equal(resolveInitialTheme('light', true), 'light');
-  assert.equal(resolveInitialTheme(null, true), 'dark');
-  assert.equal(resolveInitialTheme(undefined, false), 'light');
-  assert.equal(resolveInitialTheme('invalid', false), 'light');
-  assert.equal(toggleThemeMode('light'), 'dark');
-  assert.equal(toggleThemeMode('dark'), 'light');
+test('theme helpers default to system appearance and honor explicit light/dark overrides', () => {
+  assert.equal(parseThemePreference(null), 'system');
+  assert.equal(parseThemePreference(undefined), 'system');
+  assert.equal(parseThemePreference('invalid'), 'system');
+  assert.equal(parseThemePreference('system'), 'system');
+  assert.equal(parseThemePreference('dark'), 'dark');
+  assert.equal(parseThemePreference('light'), 'light');
+
+  assert.equal(resolveEffectiveTheme('system', true), 'dark');
+  assert.equal(resolveEffectiveTheme('system', false), 'light');
+  assert.equal(resolveEffectiveTheme('dark', false), 'dark');
+  assert.equal(resolveEffectiveTheme('light', true), 'light');
+
+  assert.equal(PROFILE.githubUrl, 'https://github.com/zapmon');
 });
 
 test('filterAppDomains exposes all 16 user domains and filters cleanly by industry cluster', () => {

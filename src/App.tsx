@@ -2,7 +2,12 @@ import { useEffect, useState } from 'react';
 import { MotionConfig } from 'motion/react';
 import { PROFILE, type CaseStudy } from './data/profile';
 import { resolvePublicAssetUrl } from './utils/portfolioFilters';
-import { resolveInitialTheme, THEME_STORAGE_KEY, type ThemeMode } from './utils/theme';
+import {
+  parseThemePreference,
+  resolveEffectiveTheme,
+  THEME_STORAGE_KEY,
+  type ThemePreference,
+} from './utils/theme';
 import { TopNav } from './components/TopNav';
 import { HeroSection } from './components/HeroSection';
 import { AppStoreShowcaseSection } from './components/AppStoreShowcaseSection';
@@ -14,67 +19,70 @@ import { ContactSection } from './components/ContactSection';
 import { Footer } from './components/Footer';
 import { CaseStudyModal } from './components/CaseStudyModal';
 
-function getInitialBrowserTheme(): ThemeMode {
+function getInitialThemePreference(): ThemePreference {
   if (typeof window === 'undefined') {
-    return 'light';
+    return 'system';
   }
   try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-    const prefersDark =
-      window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    return resolveInitialTheme(stored, prefersDark);
+    return parseThemePreference(window.localStorage.getItem(THEME_STORAGE_KEY));
   } catch {
-    return 'light';
+    return 'system';
   }
+}
+
+function getSystemPrefersDark(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) {
+    return false;
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
 export default function App() {
   const [selectedStudy, setSelectedStudy] = useState<CaseStudy | null>(null);
-  const [theme, setTheme] = useState<ThemeMode>(getInitialBrowserTheme);
+  const [themePreference, setThemePreference] = useState<ThemePreference>(
+    getInitialThemePreference
+  );
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(getSystemPrefersDark);
   const resumeHref = resolvePublicAssetUrl(import.meta.env.BASE_URL, PROFILE.resumeRelativePath);
 
+  const effectiveTheme = resolveEffectiveTheme(themePreference, systemPrefersDark);
+
   useEffect(() => {
-    const isDark = theme === 'dark';
-    document.documentElement.classList.toggle('dark', isDark);
+    if (typeof window === 'undefined' || !window.matchMedia) {
+      return;
+    }
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleChange = (event: MediaQueryListEvent) => {
+      setSystemPrefersDark(event.matches);
+    };
+
+    setSystemPrefersDark(mediaQuery.matches);
+
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleChange);
+      return () => mediaQuery.removeEventListener('change', handleChange);
+    }
+
+    mediaQuery.addListener(handleChange);
+    return () => mediaQuery.removeListener(handleChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', effectiveTheme === 'dark');
+  }, [effectiveTheme]);
+
+  const handleChangeTheme = (nextPreference: ThemePreference) => {
+    setThemePreference(nextPreference);
     try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+      if (nextPreference === 'system') {
+        window.localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(THEME_STORAGE_KEY, nextPreference);
+      }
     } catch {
       // Ignore storage quota or private browsing errors
     }
-  }, [theme]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
-    const ogImageUrl = new URL(
-      resolvePublicAssetUrl(import.meta.env.BASE_URL, PROFILE.ogImageRelativePath),
-      window.location.href
-    ).toString();
-
-    let canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
-    if (!canonicalLink) {
-      canonicalLink = document.createElement('link');
-      canonicalLink.setAttribute('rel', 'canonical');
-      document.head.appendChild(canonicalLink);
-    }
-    canonicalLink.setAttribute('href', canonicalUrl);
-
-    const setMeta = (selector: string, attr: 'property' | 'name', key: string, content: string) => {
-      let tag = document.querySelector<HTMLMetaElement>(selector);
-      if (!tag) {
-        tag = document.createElement('meta');
-        tag.setAttribute(attr, key);
-        document.head.appendChild(tag);
-      }
-      tag.setAttribute('content', content);
-    };
-
-    setMeta('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
-    setMeta('meta[property="og:image"]', 'property', 'og:image', ogImageUrl);
-    setMeta('meta[name="twitter:image"]', 'name', 'twitter:image', ogImageUrl);
-  }, []);
+  };
 
   return (
     <MotionConfig reducedMotion="user">
@@ -86,10 +94,18 @@ export default function App() {
           Skip to main content
         </a>
 
-        <TopNav resumeHref={resumeHref} theme={theme} onChangeTheme={setTheme} />
+        <TopNav
+          resumeHref={resumeHref}
+          theme={themePreference}
+          onChangeTheme={handleChangeTheme}
+        />
 
         <main id="main-content" className="flex-1">
-          <HeroSection resumeHref={resumeHref} theme={theme} onChangeTheme={setTheme} />
+          <HeroSection
+            resumeHref={resumeHref}
+            theme={themePreference}
+            onChangeTheme={handleChangeTheme}
+          />
           <AppStoreShowcaseSection />
           <WorkSection onSelectStudy={setSelectedStudy} />
           <DomainsSection />
@@ -98,7 +114,11 @@ export default function App() {
           <ContactSection resumeHref={resumeHref} />
         </main>
 
-        <Footer resumeHref={resumeHref} theme={theme} onChangeTheme={setTheme} />
+        <Footer
+          resumeHref={resumeHref}
+          theme={themePreference}
+          onChangeTheme={handleChangeTheme}
+        />
 
         <CaseStudyModal study={selectedStudy} onClose={() => setSelectedStudy(null)} />
       </div>

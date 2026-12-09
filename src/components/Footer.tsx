@@ -1,11 +1,11 @@
 import { PROFILE } from '../data/profile';
-import type { ThemeMode } from '../utils/theme';
+import type { ThemePreference } from '../utils/theme';
 import { ThemeToggle } from './ThemeToggle';
 
 interface FooterProps {
   resumeHref: string;
-  theme: ThemeMode;
-  onChangeTheme: (theme: ThemeMode) => void;
+  theme: ThemePreference;
+  onChangeTheme: (theme: ThemePreference) => void;
 }
 
 export function Footer({ resumeHref, theme, onChangeTheme }: FooterProps) {

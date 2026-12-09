@@ -12,7 +12,10 @@
     <meta name="theme-color" content="#F8F9FB" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#090C11" media="(prefers-color-scheme: dark)" />
 
+    <link rel="canonical" href="https://zapmon.github.io/maheshgiri/" />
+
     <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://zapmon.github.io/maheshgiri/" />
     <meta property="og:site_name" content="Mahesh Giri Portfolio" />
     <meta property="og:locale" content="en_US" />
     <meta property="og:title" content="Mahesh Giri — Senior iOS &amp; Flutter Developer" />
@@ -20,7 +23,7 @@
       property="og:description"
       content="6+ years crafting native Swift, SwiftUI, UIKit, and Flutter apps live on the App Store—including ZenCabs, Tryfineline, Homeland Group, and Amartex."
     />
-    <meta property="og:image" content="./og-share-card.jpg" />
+    <meta property="og:image" content="https://zapmon.github.io/maheshgiri/og-share-card.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="675" />
@@ -30,12 +33,13 @@
     />
 
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:url" content="https://zapmon.github.io/maheshgiri/" />
     <meta name="twitter:title" content="Mahesh Giri — Senior iOS &amp; Flutter Developer" />
     <meta
       name="twitter:description"
       content="Senior iOS &amp; Flutter Developer with 6+ years shipping Swift, SwiftUI, UIKit, and Flutter apps live on the Apple App Store."
     />
-    <meta name="twitter:image" content="./og-share-card.jpg" />
+    <meta name="twitter:image" content="https://zapmon.github.io/maheshgiri/og-share-card.jpg" />
     <meta
       name="twitter:image:alt"
       content="Mahesh Giri — Senior iOS and Flutter Developer portfolio preview"
@@ -48,6 +52,7 @@
           {
             "@type": "Person",
             "name": "Mahesh Giri",
+            "url": "https://zapmon.github.io/maheshgiri/",
             "jobTitle": "Senior iOS & Flutter Developer",
             "email": "mailto:maheshgiri700@gmail.com",
             "address": {
@@ -58,7 +63,7 @@
             },
             "sameAs": [
               "https://www.linkedin.com/in/mahesh-g-181a802a0",
-              "https://github.com/mahesh-giri-demo"
+              "https://github.com/zapmon"
             ],
             "knowsAbout": [
               "Swift",
@@ -114,10 +119,10 @@
     <script>
       (function () {
         try {
-          var stored = localStorage.getItem('mg-portfolio-theme');
+          var stored = localStorage.getItem('mg-portfolio-appearance');
           var prefersDark =
             window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var isDark = stored === 'dark' || (!stored && prefersDark);
+          var isDark = stored === 'dark' || (stored !== 'light' && prefersDark);
           document.documentElement.classList.toggle('dark', isDark);
         } catch (e) {}
       })();

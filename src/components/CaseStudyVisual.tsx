@@ -80,9 +80,11 @@ export function CaseStudyVisual({ type }: CaseStudyVisualProps) {
             </p>
           </div>
           <span className="text-slate-400 font-mono text-xs">→</span>
-          <div className="flex-1 rounded-lg bg-slate-950 dark:bg-[#0071E3] text-white p-2.5">
-            <p className="text-[11px] font-mono text-slate-400 dark:text-sky-100">02</p>
-            <p className="text-xs font-semibold mt-0.5">CallKit</p>
+          <div className="flex-1 rounded-lg bg-white dark:bg-[#171F2E] border border-slate-200 dark:border-slate-700/80 p-2.5">
+            <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500">02</p>
+            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+              CallKit
+            </p>
           </div>
           <span className="text-slate-400 font-mono text-xs">→</span>
           <div className="flex-1 rounded-lg bg-white dark:bg-[#171F2E] border border-slate-200 dark:border-slate-700/80 p-2.5">
