@@ -114,9 +114,9 @@ export const PROFILE: ProfileInfo = {
   role: 'Senior iOS & Flutter Developer',
   headline: 'Building fast, resilient iOS and Flutter apps for the App Store.',
   subheadline:
-    '6+ years crafting native Swift, SwiftUI, and UIKit applications alongside Flutter modules and IoT Smart Home, Smart Office & Amazon Alexa Skills integrations—engineered for smooth concurrency and reliable releases.',
+    '6+ years crafting native Swift, SwiftUI, and UIKit applications alongside Flutter, Core Bluetooth (BLE), real-time signal visualization, and IoT Smart Home & Alexa Skills integrations—engineered for smooth concurrency and reliable releases.',
   summary:
-    'Senior iOS Developer with 6+ years of experience building and maintaining mobile applications using Swift, SwiftUI, and UIKit. Hands-on with Swift Concurrency, GCD, Combine, ARC, Core Data, Keychain, API and SDK integration, automated testing, performance profiling, and App Store releases—plus ~1 year of Flutter (Dart, GetX) and IoT Smart Home, Smart Office, and Amazon Alexa Skills integration.',
+    'Senior iOS Developer with 6+ years of experience building and maintaining mobile applications using Swift, SwiftUI, and UIKit. Hands-on with Core Bluetooth (BLE), real-time signal visualization, Swift Concurrency, GCD, Combine, ARC, Core Data, Keychain, REST APIs, Firebase/cloud services, automated testing, performance profiling, and App Store releases—plus ~1 year of Flutter (Dart, GetX) and IoT Smart Home, Smart Office, and Amazon Alexa Skills integration.',
   location: 'Mohali, Punjab, India',
   email: 'maheshgiri700@gmail.com',
   linkedinUrl: 'https://www.linkedin.com/in/mahesh-g-181a802a0',
@@ -125,7 +125,7 @@ export const PROFILE: ProfileInfo = {
   githubLabel: 'github.com/zapmon',
   profilePhotoUrl: '/src/assets/images/developer_profile_portrait_1796841110423.jpg',
   ogImageRelativePath: 'og-share-card.jpg',
-  resumeRelativePath: 'assets/aistudio/Mahesh_Giri_Senior_iOS_Developer_Resume_4b14e1c9.pdf',
+  resumeRelativePath: 'assets/aistudio/Mahesh_Giri_Senior_iOS_Developer_Resume_Updated_b7f8d1ca.pdf',
   resumeFileName: 'Mahesh_Giri_Senior_iOS_Developer_Resume.pdf',
 };
 
@@ -446,19 +446,21 @@ export const EXPERIENCE: ExperienceItem[] = [
     period: 'Dec 2023 – Present',
     location: 'Mohali, Punjab',
     highlight:
-      '25% improvement in app loading times, plus IoT Smart Home/Office and Amazon Alexa Skills delivery.',
+      '25% faster app loading times, plus Core Bluetooth (BLE), real-time signal visualization, and IoT Smart Home/Office delivery.',
     responsibilities: [
       'Develop and maintain native iOS features using Swift, SwiftUI, and UIKit; collaborate with cross-functional teams on requirements, user interfaces, REST APIs, data mapping, and third-party SDKs.',
       'Build cross-platform Flutter features using Dart and GetX (~1 year of hands-on Flutter development within the current role).',
-      'Contribute to IoT-enabled Smart Home and Smart Office applications and integrate Amazon Alexa Skills for voice-assisted smart-environment and device-control workflows.',
-      'Improve performance and stability through optimization, debugging, defect resolution, and testing—contributing to a reported 25% improvement in app loading times.',
+      'Contribute to IoT-enabled Smart Home and Smart Office applications; integrate Amazon Alexa Skills and connected-device workflows.',
+      'Apply Core Bluetooth (BLE) for device connectivity and real-time signal visualization; work with local data storage and Firebase/cloud services for application data workflows.',
+      'Improve performance and stability through code optimization, debugging, defect resolution, and testing—contributing to a reported 25% improvement in app loading times.',
       'Apply XCTest and XCUITest, investigate runtime and memory issues with Xcode Instruments, and run Fastlane / App Store Connect release workflows.',
-      'Collaborate across engineering teams and mentor junior developers on implementation approaches, coding standards, and timely delivery.',
     ],
     technologies: [
       'Swift',
       'SwiftUI',
       'UIKit',
+      'Core Bluetooth (BLE)',
+      'Signal Visualization',
       'Swift Concurrency',
       'Combine',
       'Flutter',
@@ -466,6 +468,7 @@ export const EXPERIENCE: ExperienceItem[] = [
       'GetX',
       'IoT & Smart Home',
       'Amazon Alexa Skills',
+      'Firebase',
       'Fastlane',
       'Instruments',
     ],
@@ -575,7 +578,7 @@ export const SKILL_GROUPS: SkillGroup[] = [
     id: 'persistence',
     title: 'Persistence & Security',
     domain: 'architecture',
-    skills: ['Core Data', 'Keychain', 'Secure Credential Storage'],
+    skills: ['Core Data', 'Keychain', 'Local Data Storage', 'Secure Credential Storage'],
   },
   {
     id: 'apple-frameworks',
@@ -585,10 +588,11 @@ export const SKILL_GROUPS: SkillGroup[] = [
   },
   {
     id: 'third-party',
-    title: 'Third-Party Integrations',
+    title: 'Apple & Cloud Integrations',
     domain: 'frameworks',
     skills: [
       'Firebase',
+      'Cloud Services Integration',
       'Sign in with Apple',
       'Google, Facebook & LinkedIn Sign-In',
       'Stripe',
@@ -600,9 +604,12 @@ export const SKILL_GROUPS: SkillGroup[] = [
   },
   {
     id: 'iot-voice',
-    title: 'IoT & Voice Ecosystems',
+    title: 'IoT, Sensors & Visualization',
     domain: 'frameworks',
     skills: [
+      'Core Bluetooth (BLE)',
+      'Real-Time Signal Visualization',
+      'Sensor Data Handling',
       'Smart Home Applications',
       'Smart Office Applications',
       'IoT Mobile Integration',
@@ -730,7 +737,7 @@ export const APP_DOMAINS: AppDomain[] = [
   {
     id: 'iot-smart-devices',
     title: 'IoT & Smart Devices',
-    examples: 'Smart home, smart office, device management, Amazon Alexa Skills',
+    examples: 'Smart home, smart office, Core Bluetooth (BLE), sensors, Alexa Skills',
     cluster: 'enterprise',
     clusterLabel: 'Enterprise & IoT',
   },

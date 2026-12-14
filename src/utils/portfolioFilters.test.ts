@@ -88,13 +88,17 @@ test('filterSkillGroups filters by domain tab and case-insensitive keyword query
   assert.equal(filterSkillGroups(SKILL_GROUPS, 'all', '').length, 11);
   assert.equal(
     PROFILE.resumeRelativePath,
-    'assets/aistudio/Mahesh_Giri_Senior_iOS_Developer_Resume_4b14e1c9.pdf'
+    'assets/aistudio/Mahesh_Giri_Senior_iOS_Developer_Resume_Updated_b7f8d1ca.pdf'
   );
 
   const fastlaneMatches = filterSkillGroups(SKILL_GROUPS, 'all', 'fastlane');
   assert.equal(fastlaneMatches.length, 1);
   assert.equal(fastlaneMatches[0].id, 'testing-release');
   assert.deepEqual(fastlaneMatches[0].skills, ['Fastlane']);
+
+  const bleMatches = filterSkillGroups(SKILL_GROUPS, 'frameworks', 'bluetooth');
+  assert.equal(bleMatches.length, 1);
+  assert.equal(bleMatches[0].id, 'iot-voice');
 
   const alexaMatches = filterSkillGroups(SKILL_GROUPS, 'frameworks', 'alexa');
   assert.equal(alexaMatches.length, 1);
