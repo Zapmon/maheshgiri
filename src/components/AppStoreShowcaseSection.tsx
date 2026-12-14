@@ -60,8 +60,9 @@ export function AppStoreShowcaseSection() {
               Production iOS apps shipped and available on Apple App Store.
             </h2>
             <p className="mt-3 text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
-              Real-world consumer and enterprise products spanning mobility, lifestyle, real estate
-              CRM, and e-commerce—open any listing directly on the App Store.
+              Real-world consumer and enterprise products spanning IoT smart home &amp; office,
+              SIP VoIP telephony, mobility, lifestyle, real estate CRM, and e-commerce—open any
+              listing directly on the App Store.
             </p>
           </div>
 
@@ -74,19 +75,26 @@ export function AppStoreShowcaseSection() {
           className="mt-10 grid grid-cols-1 md:grid-cols-2 gap-6"
           data-testid="live-apps-grid"
         >
-          {LIVE_APP_STORE_APPS.map((app, index) => (
-            <motion.article
-              key={app.id}
-              initial={{ opacity: 0, y: 12 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, amount: 0.15 }}
-              transition={{
-                duration: 0.32,
-                delay: index * 0.05,
-                ease: [0.16, 1, 0.3, 1],
-              }}
-              className="group rounded-2xl bg-[#F8F9FB] dark:bg-[#121823] border border-slate-200/90 dark:border-slate-800/90 hover:border-[#0066CC]/40 dark:hover:border-sky-400/40 p-6 sm:p-7 flex flex-col justify-between transition-all duration-150 hover:shadow-[0_16px_36px_-22px_rgba(15,23,42,0.22)] dark:hover:shadow-[0_16px_36px_-20px_rgba(0,0,0,0.6)]"
-            >
+          {LIVE_APP_STORE_APPS.map((app, index) => {
+            const isOddTrailing =
+              LIVE_APP_STORE_APPS.length % 2 === 1 &&
+              index === LIVE_APP_STORE_APPS.length - 1;
+
+            return (
+              <motion.article
+                key={app.id}
+                initial={{ opacity: 0, y: 12 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.15 }}
+                transition={{
+                  duration: 0.32,
+                  delay: index * 0.05,
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                className={`group rounded-2xl bg-[#F8F9FB] dark:bg-[#121823] border border-slate-200/90 dark:border-slate-800/90 hover:border-[#0066CC]/40 dark:hover:border-sky-400/40 p-6 sm:p-7 flex flex-col justify-between transition-all duration-150 hover:shadow-[0_16px_36px_-22px_rgba(15,23,42,0.22)] dark:hover:shadow-[0_16px_36px_-20px_rgba(0,0,0,0.6)] ${
+                  isOddTrailing ? 'md:col-span-2' : ''
+                }`}
+              >
               <div>
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex items-start gap-4 min-w-0">
@@ -119,7 +127,7 @@ export function AppStoreShowcaseSection() {
                   </div>
                 </div>
 
-                <p className="mt-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                <p className="mt-5 text-sm leading-relaxed text-slate-600 dark:text-slate-300 max-w-3xl">
                   {app.description}
                 </p>
 
@@ -145,8 +153,9 @@ export function AppStoreShowcaseSection() {
                   <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
-            </motion.article>
-          ))}
+              </motion.article>
+            );
+          })}
         </div>
       </div>
     </section>

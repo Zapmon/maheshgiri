@@ -31,8 +31,8 @@ test('filterCaseStudies returns all items for "all" and narrows accurately by ca
   assert.equal(flutterItems[0].id, 'flutter-getx-release-pipeline');
 });
 
-test('LIVE_APP_STORE_APPS exposes all 4 shipped Apple App Store listings with valid URLs', () => {
-  assert.equal(LIVE_APP_STORE_APPS.length, 4);
+test('LIVE_APP_STORE_APPS exposes all 7 shipped Apple App Store listings with valid URLs', () => {
+  assert.equal(LIVE_APP_STORE_APPS.length, 7);
   for (const app of LIVE_APP_STORE_APPS) {
     assert.ok(app.appStoreUrl.startsWith('https://apps.apple.com/'));
     assert.ok(app.appStoreId.length >= 9);
@@ -40,7 +40,15 @@ test('LIVE_APP_STORE_APPS exposes all 4 shipped Apple App Store listings with va
   }
   assert.deepEqual(
     LIVE_APP_STORE_APPS.map((a) => a.name),
-    ['ZenCabs', 'Tryfineline', 'Homeland Group', 'Amartex']
+    [
+      'ZenCabs',
+      'Tryfineline',
+      'Homeland Group',
+      'Amartex',
+      'jiSECURE SmartHome',
+      'jiSECURE SmartOffice',
+      'jiPBX - SIP VOIP Softphone',
+    ]
   );
 });
 
