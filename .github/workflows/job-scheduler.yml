@@ -1,0 +1,158 @@
+name: Daily AI Job Automation & Auto-Send
+
+on:
+  schedule:
+    # Runs daily at 9:00 AM IST (03:30 UTC)
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (discover & draft only, do not send HR emails)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+      max_auto_sends:
+        description: 'Max HR auto-sends for this run (1-10)'
+        required: false
+        default: '5'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 'daily-job-scheduler'
+  cancel-in-progress: false
+
+jobs:
+  run-scheduler:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Restore previously sent HR deduplication state
+        uses: actions/cache@v4
+        with:
+          path: .job-scheduler-state.json
+          key: job-scheduler-state-${{ github.run_id }}
+          restore-keys: |
+            job-scheduler-state-
+
+      - name: Trigger Daily AI Job Discovery & Auto-Send
+        env:
+          JOB_SCHEDULER_URL: ${{ secrets.JOB_SCHEDULER_URL }}
+          JOB_SCHEDULER_SECRET: ${{ secrets.JOB_SCHEDULER_SECRET }}
+          JOB_EXCLUDED_COMPANIES: ${{ secrets.JOB_EXCLUDED_COMPANIES }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          MAX_AUTO_SENDS: ${{ inputs.max_auto_sends || '5' }}
+        run: |
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+
+          const secret = (process.env.JOB_SCHEDULER_SECRET || '').trim();
+          if (!secret || secret.length < 16) {
+            console.error(
+              'Missing or short JOB_SCHEDULER_SECRET in GitHub Actions Secrets (must be at least 16 characters). ' +
+              'Add the same JOB_SCHEDULER_SECRET in both AI Studio Secrets and GitHub Repo -> Settings -> Secrets -> Actions.'
+            );
+            process.exit(1);
+          }
+
+          const baseUrl = (
+            process.env.JOB_SCHEDULER_URL ||
+            'https://mahesh-giri-senior-ios-flutter-developer.ai.studio'
+          )
+            .trim()
+            .replace(/\/+$/, '');
+
+          const statePath = '.job-scheduler-state.json';
+          let state = { sentEmails: [], appliedKeys: [], lastRunAt: null };
+          if (fs.existsSync(statePath)) {
+            try {
+              const loaded = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+              if (Array.isArray(loaded.sentEmails)) state.sentEmails = loaded.sentEmails;
+              if (Array.isArray(loaded.appliedKeys)) state.appliedKeys = loaded.appliedKeys;
+            } catch {
+              // Start fresh if cache file is malformed
+            }
+          }
+
+          const extraExcluded = (process.env.JOB_EXCLUDED_COMPANIES || '')
+            .split(/[\n,;]+/)
+            .map((item) => item.trim())
+            .filter(Boolean);
+
+          const dryRun = process.env.DRY_RUN === 'true';
+          const maxAutoSends = Math.min(Math.max(Number(process.env.MAX_AUTO_SENDS) || 5, 1), 10);
+
+          console.log(`Calling ${baseUrl}/api/jobs/scheduled-run (dryRun=${dryRun}, maxAutoSends=${maxAutoSends})...`);
+          const response = await fetch(`${baseUrl}/api/jobs/scheduled-run`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${secret}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              autoSend: true,
+              dryRun,
+              maxAutoSends,
+              sendSummaryEmail: true,
+              excludedCompanies: extraExcluded,
+              previouslySentEmails: state.sentEmails.slice(-500),
+              previouslyAppliedKeys: state.appliedKeys.slice(-500),
+            }),
+          });
+
+          const text = await response.text();
+          let data = {};
+          try {
+            data = JSON.parse(text);
+          } catch {
+            console.error(`Unexpected non-JSON response (HTTP ${response.status}):`, text.slice(0, 400));
+            process.exit(1);
+          }
+
+          if (!response.ok) {
+            console.error(`Scheduled run failed (HTTP ${response.status}):`, data.error || text.slice(0, 400));
+            process.exit(1);
+          }
+
+          const sentSet = new Set(state.sentEmails.map((e) => String(e).toLowerCase()));
+          for (const email of data.newlySentEmails || []) {
+            sentSet.add(String(email).toLowerCase());
+          }
+          const keySet = new Set(state.appliedKeys.map((k) => String(k).toLowerCase()));
+          for (const key of data.newlyAppliedKeys || []) {
+            keySet.add(String(key).toLowerCase());
+          }
+
+          const updatedState = {
+            sentEmails: Array.from(sentSet).slice(-500),
+            appliedKeys: Array.from(keySet).slice(-500),
+            lastRunAt: new Date().toISOString(),
+          };
+          fs.writeFileSync(statePath, JSON.stringify(updatedState, null, 2));
+
+          const summary = data.runSummary || {};
+          const lines = [
+            '## Daily AI Job Automation Summary',
+            `- **Run Time:** ${summary.runAt || new Date().toISOString()}`,
+            `- **Mode:** ${summary.dryRun ? 'Dry Run (No Emails Sent)' : 'Live Auto-Send'}`,
+            `- **Safe Openings Discovered:** ${summary.discoveredCount ?? 0}`,
+            `- **Auto-Sent via SMTP:** ${summary.autoSentCount ?? 0}`,
+            `- **Blocked (Current/Previous Employers):** ${summary.excludedCount ?? 0}`,
+            `- **Skipped (No Public HR Email):** ${summary.skippedNoEmailCount ?? 0}`,
+            `- **Skipped (Already Applied):** ${summary.skippedDuplicateCount ?? 0}`,
+            `- **Daily Digest Email Sent:** ${summary.summaryEmailSent ? 'Yes' : 'No'}`,
+          ];
+          console.log(lines.join('\n'));
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+          }
+          EOF

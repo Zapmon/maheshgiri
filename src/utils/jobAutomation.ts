@@ -52,6 +52,23 @@ export interface JobSearchPreferences {
   resumePublicUrl: string;
   noticePeriod: string;
   maxResults: number;
+  excludedCompanies: string;
+  autoSendEnabled: boolean;
+  maxAutoSendsPerRun: number;
+  sendDailySummaryEmail: boolean;
+}
+
+export interface SchedulerRunSummary {
+  runAt: string;
+  dryRun: boolean;
+  discoveredCount: number;
+  excludedCount: number;
+  excludedCompaniesBlocked: string[];
+  autoSentCount: number;
+  skippedNoEmailCount: number;
+  skippedDuplicateCount: number;
+  failedSendCount: number;
+  summaryEmailSent: boolean;
 }
 
 export interface JobAutomationStore {
@@ -59,6 +76,239 @@ export interface JobAutomationStore {
   jobs: JobOpportunity[];
   lastSearchAt: string | null;
   lastSources: JobSourceCitation[];
+  lastSchedulerRun?: SchedulerRunSummary | null;
+}
+
+export const DEFAULT_EXCLUDED_EMPLOYERS = [
+  'ToXSL Technologies',
+  'Zapbuild Technologies',
+] as const;
+
+const COMPANY_NOISE_WORDS = new Set([
+  'pvt',
+  'private',
+  'ltd',
+  'limited',
+  'inc',
+  'incorporated',
+  'llc',
+  'llp',
+  'corp',
+  'corporation',
+  'co',
+  'company',
+  'technologies',
+  'technology',
+  'tech',
+  'solutions',
+  'solution',
+  'software',
+  'systems',
+  'services',
+  'infotech',
+  'info',
+  'labs',
+  'lab',
+  'india',
+  'group',
+  'global',
+  'digital',
+  'international',
+  'enterprises',
+  'enterprise',
+  'consulting',
+  'consultancy',
+  'studio',
+  'studios',
+  'networks',
+  'network',
+  'ventures',
+  'holdings',
+]);
+
+function normalizeTextTokens(raw: string): string[] {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function extractCompanyCoreKey(raw: string): { full: string; core: string; coreTokens: string[] } {
+  const cleaned = raw.trim().toLowerCase().replace(/^@/, '');
+  const tokens = normalizeTextTokens(cleaned);
+  const coreTokens = tokens.filter((token) => !COMPANY_NOISE_WORDS.has(token));
+  const full = tokens.join('');
+  const core = (coreTokens.length > 0 ? coreTokens : tokens).join('');
+  return { full, core, coreTokens };
+}
+
+function extractDomainFromRule(rule: string): string | null {
+  const trimmed = rule.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('@')) {
+    const domain = trimmed.slice(1).trim();
+    return domain.includes('.') ? domain : null;
+  }
+  if (/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+export function extractExcludedEmployerList(
+  experienceCompanies: string[] = [],
+  customExcludedText = '',
+  baseline: readonly string[] = DEFAULT_EXCLUDED_EMPLOYERS
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  const pushEntry = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(trimmed);
+  };
+
+  for (const company of baseline) {
+    pushEntry(company);
+  }
+  for (const company of experienceCompanies) {
+    pushEntry(company);
+  }
+  for (const piece of customExcludedText.split(/[\n,;]+/)) {
+    pushEntry(piece);
+  }
+
+  return result;
+}
+
+export function checkCompanyExclusion(
+  candidate: {
+    company?: string;
+    hrEmail?: string;
+    applyUrl?: string;
+    sourceUrl?: string;
+  },
+  excludedCompanies: string[]
+): { excluded: boolean; matchedRule: string | null; reason: string | null } {
+  const rules = excludedCompanies.map((r) => r.trim()).filter(Boolean);
+  if (rules.length === 0) {
+    return { excluded: false, matchedRule: null, reason: null };
+  }
+
+  const companyName = (candidate.company || '').trim();
+  const candidateCompanyKeys = companyName ? extractCompanyCoreKey(companyName) : null;
+
+  const emailLower = (candidate.hrEmail || '').trim().toLowerCase();
+  const emailDomain = emailLower.includes('@') ? emailLower.split('@')[1] || '' : '';
+  const emailDomainCompact = emailDomain.replace(/[^a-z0-9]/g, '');
+  const emailDomainRoot = emailDomain.split('.')[0] || '';
+
+  const urlsToInspect = [candidate.applyUrl || '', candidate.sourceUrl || '']
+    .map((u) => sanitizeHttpUrl(u))
+    .filter(Boolean);
+
+  for (const rule of rules) {
+    const explicitDomain = extractDomainFromRule(rule);
+    if (explicitDomain) {
+      if (
+        emailDomain &&
+        (emailDomain === explicitDomain || emailDomain.endsWith(`.${explicitDomain}`))
+      ) {
+        return {
+          excluded: true,
+          matchedRule: rule,
+          reason: `HR email domain matches excluded employer domain (${rule})`,
+        };
+      }
+      for (const urlStr of urlsToInspect) {
+        try {
+          const hostname = new URL(urlStr).hostname.toLowerCase();
+          if (hostname === explicitDomain || hostname.endsWith(`.${explicitDomain}`)) {
+            return {
+              excluded: true,
+              matchedRule: rule,
+              reason: `Job URL host matches excluded employer domain (${rule})`,
+            };
+          }
+        } catch {
+          // ignore invalid URL
+        }
+      }
+      continue;
+    }
+
+    const ruleKeys = extractCompanyCoreKey(rule);
+    if (!ruleKeys.full) continue;
+
+    // 1. Check company name match
+    if (candidateCompanyKeys && candidateCompanyKeys.full) {
+      const exactFullMatch = candidateCompanyKeys.full === ruleKeys.full;
+      const exactCoreMatch =
+        ruleKeys.core.length >= 3 &&
+        candidateCompanyKeys.core.length >= 3 &&
+        (candidateCompanyKeys.core === ruleKeys.core ||
+          candidateCompanyKeys.core.includes(ruleKeys.core) ||
+          (ruleKeys.core.length >= 5 && ruleKeys.core.includes(candidateCompanyKeys.core)));
+      const fullContainsCore =
+        ruleKeys.core.length >= 4 && candidateCompanyKeys.full.includes(ruleKeys.core);
+
+      if (exactFullMatch || exactCoreMatch || fullContainsCore) {
+        return {
+          excluded: true,
+          matchedRule: rule,
+          reason: `Company "${companyName}" matches excluded employer "${rule}"`,
+        };
+      }
+    }
+
+    // 2. Check HR email domain match (e.g. hr@toxsl.com, careers@zapbuild.co.in)
+    if (emailDomain && ruleKeys.core.length >= 4) {
+      if (
+        emailDomainRoot === ruleKeys.core ||
+        emailDomainRoot.includes(ruleKeys.core) ||
+        emailDomainCompact.includes(ruleKeys.core)
+      ) {
+        return {
+          excluded: true,
+          matchedRule: rule,
+          reason: `HR email "${emailLower}" belongs to excluded employer "${rule}"`,
+        };
+      }
+    }
+
+    // 3. Check apply/source URL host and company-slug path match
+    if (ruleKeys.core.length >= 4) {
+      for (const urlStr of urlsToInspect) {
+        try {
+          const parsed = new URL(urlStr);
+          const hostCompact = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/[^a-z0-9]/g, '');
+          const pathLower = parsed.pathname.toLowerCase();
+          const pathCompact = pathLower.replace(/[^a-z0-9]/g, '');
+          if (
+            hostCompact.includes(ruleKeys.core) ||
+            (pathLower.includes('/company/') && pathCompact.includes(ruleKeys.core)) ||
+            (pathLower.includes('/jobs/') && pathCompact.includes(ruleKeys.core))
+          ) {
+            return {
+              excluded: true,
+              matchedRule: rule,
+              reason: `Job link (${parsed.hostname}) references excluded employer "${rule}"`,
+            };
+          }
+        } catch {
+          // ignore invalid URL
+        }
+      }
+    }
+  }
+
+  return { excluded: false, matchedRule: null, reason: null };
 }
 
 export const JOB_AUTOMATION_STORAGE_KEY = 'mahesh_portfolio_job_automation_v1';
@@ -135,6 +385,10 @@ export function getDefaultJobSearchPreferences(): JobSearchPreferences {
     resumePublicUrl: '',
     noticePeriod: 'Immediate / Negotiable',
     maxResults: 6,
+    excludedCompanies: '',
+    autoSendEnabled: true,
+    maxAutoSendsPerRun: 5,
+    sendDailySummaryEmail: true,
   };
 }
 
@@ -406,6 +660,14 @@ export function parseImportedJobAutomationStore(
       ...(parsed.preferences ?? {}),
     };
     mergedPrefs.portfolioUrl = resolveSafePublicPortfolioUrl(mergedPrefs.portfolioUrl);
+    mergedPrefs.maxAutoSendsPerRun = Math.min(
+      Math.max(Number(mergedPrefs.maxAutoSendsPerRun) || 5, 1),
+      10
+    );
+    mergedPrefs.autoSendEnabled = mergedPrefs.autoSendEnabled !== false;
+    mergedPrefs.sendDailySummaryEmail = mergedPrefs.sendDailySummaryEmail !== false;
+    mergedPrefs.excludedCompanies =
+      typeof mergedPrefs.excludedCompanies === 'string' ? mergedPrefs.excludedCompanies : '';
 
     return {
       ok: true,
@@ -421,6 +683,10 @@ export function parseImportedJobAutomationStore(
               )
               .slice(0, 20)
           : [],
+        lastSchedulerRun:
+          parsed.lastSchedulerRun && typeof parsed.lastSchedulerRun === 'object'
+            ? parsed.lastSchedulerRun
+            : null,
       },
     };
   } catch {

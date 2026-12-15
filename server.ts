@@ -1,16 +1,23 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 import nodemailer from 'nodemailer';
 import {
+  DEFAULT_EXCLUDED_EMPLOYERS,
+  PUBLIC_PORTFOLIO_URL,
+  checkCompanyExclusion,
+  extractExcludedEmployerList,
   extractJsonFromModelText,
   isValidEmailAddress,
+  resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
   sanitizeHttpUrl,
   type JobSourceCitation,
+  type SchedulerRunSummary,
 } from './src/utils/jobAutomation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -50,6 +57,88 @@ function resolveServerFirebaseProjectId(): string {
     }
   }
   return 'inductive-axiom-j6t0w';
+}
+
+function resolveServerFirebaseDatabaseId(): string {
+  const envDb = (
+    process.env.FIREBASE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_DATABASE_ID ||
+    process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+    process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+    ''
+  ).trim();
+  if (envDb) {
+    return envDb;
+  }
+  const localConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  if (fs.existsSync(localConfigPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(localConfigPath, 'utf8')) as {
+        firestoreDatabaseId?: string;
+      };
+      if (parsed.firestoreDatabaseId?.trim()) {
+        return parsed.firestoreDatabaseId.trim();
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return '';
+}
+
+async function fetchPublishedEmployerCompaniesFromFirestore(): Promise<string[]> {
+  const projectId = resolveServerFirebaseProjectId();
+  const databaseId = resolveServerFirebaseDatabaseId();
+  if (!projectId || !databaseId) {
+    return [];
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents/portfolioExperience?pageSize=50`;
+    const response = await fetch(endpoint, { signal: controller.signal });
+    if (!response.ok) {
+      return [];
+    }
+    const payload = (await response.json()) as {
+      documents?: Array<{
+        fields?: {
+          company?: { stringValue?: string };
+        };
+      }>;
+    };
+    const companies: string[] = [];
+    for (const doc of payload.documents ?? []) {
+      const company = doc.fields?.company?.stringValue?.trim();
+      if (company) {
+        companies.push(company);
+      }
+    }
+    return companies;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function resolveAllExcludedEmployers(extraCompanies: string[] = []): Promise<string[]> {
+  const firestoreCompanies = await fetchPublishedEmployerCompaniesFromFirestore();
+  const envExcluded = process.env.JOB_EXCLUDED_COMPANIES || '';
+  const sanitizedExtras = extraCompanies
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim().slice(0, 120))
+    .filter(Boolean)
+    .slice(0, 50);
+
+  return extractExcludedEmployerList(
+    [...firestoreCompanies, ...sanitizedExtras],
+    envExcluded,
+    DEFAULT_EXCLUDED_EMPLOYERS
+  );
 }
 
 async function fetchGoogleFirebaseCerts(forceRefresh = false): Promise<Record<string, string>> {
@@ -177,6 +266,60 @@ async function requireAdminAuth(req: Request, res: Response, next: NextFunction)
   }
 }
 
+function isSchedulerSecretConfigured(): boolean {
+  const configured = (process.env.JOB_SCHEDULER_SECRET || '').trim();
+  return configured.length >= 16;
+}
+
+function verifySchedulerSecret(candidateToken: string): boolean {
+  const expected = (process.env.JOB_SCHEDULER_SECRET || '').trim();
+  if (expected.length < 16 || !candidateToken) {
+    return false;
+  }
+  const a = crypto.createHash('sha256').update(candidateToken).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+async function requireAdminOrSchedulerAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!match) {
+      res.status(401).json({
+        error: 'Authentication required. Provide a valid Admin Firebase ID token or JOB_SCHEDULER_SECRET.',
+      });
+      return;
+    }
+
+    const token = match[1].trim();
+    if (verifySchedulerSecret(token)) {
+      res.locals.authMode = 'scheduler-secret';
+      next();
+      return;
+    }
+
+    const verified = await verifyAdminFirebaseIdToken(token);
+    if (verified) {
+      res.locals.authMode = 'firebase-admin';
+      res.locals.adminUser = verified;
+      next();
+      return;
+    }
+
+    res.status(403).json({
+      error: 'Invalid credentials for job scheduler.',
+    });
+  } catch (error) {
+    console.error('Scheduler auth check failed:', error);
+    res.status(401).json({ error: 'Unable to verify scheduler credentials.' });
+  }
+}
+
 function createGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
@@ -281,9 +424,399 @@ function releaseSendQuota(succeeded: boolean): void {
   }
 }
 
+let schedulerRunInProgress = false;
+
+interface DiscoveredJobPayload {
+  company: string;
+  roleTitle: string;
+  location: string;
+  workMode: string;
+  summary: string;
+  matchedSkills: string[];
+  whyGoodFit: string;
+  hrEmail: string;
+  hrContactName: string;
+  applyUrl: string;
+  sourceUrl: string;
+  sourceName: string;
+  salaryRange: string;
+}
+
+async function runGeminiJobDiscovery(
+  ai: GoogleGenAI,
+  params: {
+    targetRoles: string;
+    locations: string;
+    workMode: string;
+    keywords: string;
+    maxResults: number;
+    candidateName: string;
+    candidateRole: string;
+    experienceSummary: string;
+    topSkills: string;
+    shippedApps: string;
+    excludedEmployers: string[];
+  }
+): Promise<{
+  jobs: DiscoveredJobPayload[];
+  sources: JobSourceCitation[];
+  excludedMatches: Array<{ company: string; matchedRule: string; reason: string }>;
+}> {
+  const excludedLine =
+    params.excludedEmployers.length > 0
+      ? `- STRICTLY EXCLUDE Current & Previous Employers (NEVER include these companies or their subsidiaries): ${params.excludedEmployers.join(', ')}`
+      : '';
+
+  const prompt = [
+    `Search the live web for ${params.maxResults} real, current hiring opportunities for a Senior iOS & Flutter Developer matching this candidate profile:`,
+    `- Candidate: ${params.candidateName} (${params.candidateRole})`,
+    `- Experience: ${params.experienceSummary}`,
+    `- Core Skills: ${params.topSkills}`,
+    params.shippedApps ? `- Live App Store Apps: ${params.shippedApps}` : '',
+    `- Target Roles: ${params.targetRoles}`,
+    `- Preferred Locations: ${params.locations}`,
+    params.workMode !== 'all' ? `- Work Mode Preference: ${params.workMode}` : '',
+    excludedLine,
+    '',
+    'Requirements:',
+    '1. Use Google Search to find real companies actively hiring for iOS / Swift / Flutter / Mobile Engineer roles in those regions or remote.',
+    '2. NEVER return any job from the excluded current/previous employers listed above.',
+    '3. For each opening, include the real official careers/job posting URL (`applyUrl`).',
+    '4. If the company publicly lists a real recruiting/careers/HR email address (e.g., careers@..., hr@..., talent@..., jobs@...) on their website or job listing, include it in `hrEmail`. NEVER fabricate or guess an email if none is publicly verifiable—leave `hrEmail` as an empty string "" when not publicly listed.',
+    '5. Return ONLY valid JSON matching this exact shape (no prose before or after):',
+    '{"jobs":[{"company":"","roleTitle":"","location":"","workMode":"Remote|Hybrid|Onsite","summary":"2 concise sentences describing the role and team","matchedSkills":["Swift","SwiftUI"],"whyGoodFit":"1 concise sentence explaining why Mahesh fits this specific company","hrEmail":"","hrContactName":"","applyUrl":"https://...","sourceName":"LinkedIn|Wellfound|Company Careers|Indeed|Naukri","salaryRange":""}]}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-4-hydrogen',
+    system_instruction:
+      'You are a precise technical job search assistant. Always use Google Search to find real current openings, strictly omit any excluded employers, and return strictly valid JSON with no markdown or commentary.',
+    input: prompt,
+    tools: [{ type: 'google_search' }],
+    store: false,
+  });
+
+  const rawText = interaction.output_text || '';
+  const sources: JobSourceCitation[] = [];
+  const seenUrls = new Set<string>();
+  for (const step of interaction.steps ?? []) {
+    if (step.type === 'model_output') {
+      for (const block of step.content ?? []) {
+        if (block.type === 'text') {
+          for (const ann of block.annotations ?? []) {
+            if (ann.type === 'url_citation' && ann.url) {
+              const cleanUrl = sanitizeHttpUrl(ann.url);
+              if (cleanUrl && !seenUrls.has(cleanUrl)) {
+                seenUrls.add(cleanUrl);
+                sources.push({ url: cleanUrl, title: ann.title });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let parsed: { jobs?: Array<Record<string, unknown>> };
+  try {
+    parsed = extractJsonFromModelText(rawText) as {
+      jobs?: Array<Record<string, unknown>>;
+    };
+  } catch {
+    const structuredPass = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction:
+        'Extract only the real job opportunities already mentioned in the provided search notes into JSON. Never invent emails or URLs not present in the notes.',
+      input: `Search Notes:\n${rawText.slice(0, 12_000)}\n\nVerified URLs:\n${sources
+        .map((s) => `${s.title || 'Source'}: ${s.url}`)
+        .join('\n')}`,
+      generation_config: { thinking_level: 'low' },
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            jobs: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  company: { type: 'string' },
+                  roleTitle: { type: 'string' },
+                  location: { type: 'string' },
+                  workMode: { type: 'string' },
+                  summary: { type: 'string' },
+                  matchedSkills: { type: 'array', items: { type: 'string' } },
+                  whyGoodFit: { type: 'string' },
+                  hrEmail: { type: 'string' },
+                  hrContactName: { type: 'string' },
+                  applyUrl: { type: 'string' },
+                  sourceName: { type: 'string' },
+                  salaryRange: { type: 'string' },
+                },
+                required: ['company', 'roleTitle'],
+              },
+            },
+          },
+          required: ['jobs'],
+        },
+      },
+    });
+    parsed = extractJsonFromModelText(structuredPass.output_text || '{"jobs":[]}') as {
+      jobs?: Array<Record<string, unknown>>;
+    };
+  }
+
+  const rawJobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+  const normalizedJobs: DiscoveredJobPayload[] = rawJobs
+    .slice(0, params.maxResults)
+    .map((item, idx) => {
+      const candidateEmail = typeof item.hrEmail === 'string' ? item.hrEmail.trim() : '';
+      const applyUrl = typeof item.applyUrl === 'string' ? sanitizeHttpUrl(item.applyUrl) : '';
+      const sourceFallback = sources[idx]?.url || sources[0]?.url || '';
+      return {
+        company: String(item.company || '').trim().slice(0, 120),
+        roleTitle: String(item.roleTitle || 'Senior iOS Developer').trim().slice(0, 140),
+        location: String(item.location || params.locations).trim().slice(0, 120),
+        workMode: String(item.workMode || 'Hybrid / Remote').trim().slice(0, 40),
+        summary: String(item.summary || '').trim().slice(0, 600),
+        matchedSkills: Array.isArray(item.matchedSkills)
+          ? item.matchedSkills
+              .filter((s): s is string => typeof s === 'string')
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .slice(0, 10)
+          : [],
+        whyGoodFit: String(item.whyGoodFit || '').trim().slice(0, 400),
+        hrEmail:
+          isValidEmailAddress(candidateEmail) && !ADMIN_EMAILS.has(candidateEmail.toLowerCase())
+            ? candidateEmail
+            : '',
+        hrContactName: String(item.hrContactName || '').trim().slice(0, 100),
+        applyUrl: applyUrl || sourceFallback,
+        sourceUrl: sourceFallback || applyUrl,
+        sourceName: String(item.sourceName || 'Web Search').trim().slice(0, 60),
+        salaryRange: String(item.salaryRange || '').trim().slice(0, 80),
+      };
+    })
+    .filter((job) => Boolean(job.company));
+
+  const safeJobs: DiscoveredJobPayload[] = [];
+  const excludedMatches: Array<{ company: string; matchedRule: string; reason: string }> = [];
+
+  for (const job of normalizedJobs) {
+    const exclusion = checkCompanyExclusion(job, params.excludedEmployers);
+    if (exclusion.excluded) {
+      excludedMatches.push({
+        company: job.company,
+        matchedRule: exclusion.matchedRule || job.company,
+        reason: exclusion.reason || 'Matched excluded employer',
+      });
+      continue;
+    }
+    safeJobs.push(job);
+  }
+
+  return { jobs: safeJobs, sources, excludedMatches };
+}
+
+async function generateTailoredEmailDraft(
+  ai: GoogleGenAI,
+  params: {
+    job: {
+      company?: string;
+      roleTitle?: string;
+      location?: string;
+      summary?: string;
+      matchedSkills?: string[];
+      whyGoodFit?: string;
+      hrContactName?: string;
+    };
+    candidate: {
+      name?: string;
+      role?: string;
+      location?: string;
+      email?: string;
+      linkedinUrl?: string;
+      portfolioUrl?: string;
+      noticePeriod?: string;
+      experienceHighlights?: string[];
+      shippedApps?: string[];
+      skills?: string[];
+    };
+    tone?: string;
+    customNote?: string;
+    attachResumePdf?: boolean;
+  }
+): Promise<{ subject: string; body: string }> {
+  const { job, candidate } = params;
+  const tone = params.tone || 'concise-executive';
+
+  const systemInstruction = [
+    'You are an executive technical recruiter and career strategist writing on behalf of a Senior iOS & Flutter Developer.',
+    'Write crisp, deeply authentic, human-sounding job application emails to HRs and Engineering Managers.',
+    'Rules:',
+    '- Zero clichés ("I am writing to express my utmost enthusiasm", "synergy", "passionate rockstar").',
+    '- Keep the email under 180–220 words so busy HRs read every word in 20 seconds.',
+    '- Lead immediately with role fit, years of experience, and concrete shipped proof (live App Store apps + 25% cold-start optimization).',
+    '- Include 3 sharp, scannable bullet points tailored specifically to the target company and role.',
+    '- End with a polite, confident call-to-action, notice period/availability, portfolio link, LinkedIn, and email signature.',
+    '- Do not invent experience or metrics that are not in the candidate profile.',
+  ].join('\n');
+
+  const prompt = [
+    `Target Company: ${job.company || 'Company'}`,
+    `Target Role: ${job.roleTitle || 'Senior iOS Developer'}`,
+    `Location: ${job.location || ''}`,
+    `HR / Recruiter Name: ${job.hrContactName || 'Hiring Team'}`,
+    `Role Summary: ${job.summary || ''}`,
+    `Matched Skills: ${(job.matchedSkills || []).join(', ')}`,
+    `Why Good Fit: ${job.whyGoodFit || ''}`,
+    `Tone: ${tone}`,
+    params.customNote ? `Extra Candidate Note to include: ${params.customNote}` : '',
+    `Resume PDF Attached: ${params.attachResumePdf !== false ? 'Yes (mention resume is attached)' : 'No (mention resume link on portfolio)'}`,
+    '',
+    'Candidate Profile:',
+    `- Name: ${candidate.name || 'Mahesh Giri'}`,
+    `- Headline Role: ${candidate.role || 'Senior iOS & Flutter Developer'}`,
+    `- Location: ${candidate.location || 'Mohali, Punjab, India'}`,
+    `- Availability / Notice Period: ${candidate.noticePeriod || 'Immediate / Negotiable'}`,
+    `- Email: ${candidate.email || 'maheshgiri700@gmail.com'}`,
+    `- Portfolio URL: ${candidate.portfolioUrl || PUBLIC_PORTFOLIO_URL}`,
+    `- LinkedIn: ${candidate.linkedinUrl || 'https://www.linkedin.com/in/mahesh-g-181a802a0'}`,
+    `- Shipped Live App Store Apps: ${(candidate.shippedApps || []).join(', ')}`,
+    `- Experience Highlights: ${(candidate.experienceHighlights || []).join(' | ')}`,
+    `- Key Skills: ${(candidate.skills || []).slice(0, 25).join(', ')}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-4-hydrogen',
+    system_instruction: systemInstruction,
+    input: prompt,
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          subject: {
+            type: 'string',
+            description: 'Clear, professional email subject line under 110 characters.',
+          },
+          body: {
+            type: 'string',
+            description: 'Plain-text professional application email body with clean line breaks.',
+          },
+        },
+        required: ['subject', 'body'],
+      },
+    },
+  });
+
+  const parsed = extractJsonFromModelText(interaction.output_text || '{}') as {
+    subject?: string;
+    body?: string;
+  };
+  const draftBody = String(parsed.body || '').trim();
+  if (draftBody.length < 20) {
+    throw new Error('AI returned an incomplete email draft.');
+  }
+
+  return {
+    subject: sanitizeEmailHeader(
+      parsed.subject || `Application for ${job.roleTitle} — ${candidate.name || 'Mahesh Giri'}`,
+      180
+    ),
+    body: draftBody,
+  };
+}
+
+function buildFallbackScheduledEmail(
+  job: DiscoveredJobPayload,
+  portfolioUrl: string,
+  noticePeriod: string
+): { subject: string; body: string } {
+  const greeting = job.hrContactName
+    ? `Dear ${job.hrContactName},`
+    : `Dear ${job.company} Hiring Team,`;
+  const skillsLine =
+    job.matchedSkills.length > 0
+      ? job.matchedSkills.slice(0, 5).join(', ')
+      : 'Swift, SwiftUI, UIKit, Flutter, Core Bluetooth (BLE), and IoT';
+  return {
+    subject: sanitizeEmailHeader(
+      `Application for ${job.roleTitle} — Mahesh Giri (Senior iOS & Flutter Developer)`,
+      180
+    ),
+    body: [
+      greeting,
+      '',
+      `I am writing to apply for the ${job.roleTitle} role at ${job.company}. I bring 6+ years of production native iOS (Swift, SwiftUI, UIKit) and cross-platform Flutter engineering experience with 7 live applications on the Apple App Store.`,
+      '',
+      'Key highlights:',
+      '• Delivered 25% faster cold-start load times via Swift Concurrency, Instruments profiling, and ARC memory optimization.',
+      '• Shipped 7 live App Store apps including ZenCabs, jiPBX SIP VoIP (CallKit/PushKit), and jiSECURE SmartHome/SmartOffice (BLE & Alexa Skills).',
+      `• Core stack alignment: ${skillsLine}.`,
+      `• Availability: ${noticePeriod} · Location: Mohali, Punjab, India.`,
+      '',
+      'I have attached my updated resume (PDF) for your review and would welcome the chance to discuss how I can contribute to your mobile team.',
+      '',
+      'Best regards,',
+      'Mahesh Giri',
+      'Senior iOS & Flutter Developer',
+      `Portfolio: ${portfolioUrl} | LinkedIn: https://www.linkedin.com/in/mahesh-g-181a802a0`,
+      'maheshgiri700@gmail.com',
+    ].join('\n'),
+  };
+}
+
 async function createApp() {
   const app = express();
+  const httpServer = http.createServer(app);
   app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/public-config', (_req, res) => {
+    const firebaseConfig = {
+      apiKey: (process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '').trim(),
+      authDomain: (
+        process.env.VITE_FIREBASE_AUTH_DOMAIN ||
+        process.env.FIREBASE_AUTH_DOMAIN ||
+        ''
+      ).trim(),
+      projectId: (
+        process.env.VITE_FIREBASE_PROJECT_ID ||
+        process.env.FIREBASE_PROJECT_ID ||
+        ''
+      ).trim(),
+      storageBucket: (
+        process.env.VITE_FIREBASE_STORAGE_BUCKET ||
+        process.env.FIREBASE_STORAGE_BUCKET ||
+        ''
+      ).trim(),
+      messagingSenderId: (
+        process.env.VITE_FIREBASE_MESSAGING_SENDER_ID ||
+        process.env.FIREBASE_MESSAGING_SENDER_ID ||
+        ''
+      ).trim(),
+      appId: (process.env.VITE_FIREBASE_APP_ID || process.env.FIREBASE_APP_ID || '').trim(),
+      firestoreDatabaseId: (
+        process.env.VITE_FIREBASE_DATABASE_ID ||
+        process.env.FIREBASE_DATABASE_ID ||
+        process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+        process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+        ''
+      ).trim(),
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ firebaseConfig });
+  });
 
   app.get('/api/jobs/capabilities', (_req, res) => {
     const smtp = getSmtpConfig();
@@ -292,6 +825,8 @@ async function createApp() {
       smtpConfigured: smtp.configured,
       smtpHost: smtp.configured ? smtp.host : null,
       smtpFrom: smtp.configured ? smtp.from : null,
+      schedulerSecretConfigured: isSchedulerSecretConfigured(),
+      defaultExcludedEmployers: Array.from(DEFAULT_EXCLUDED_EMPLOYERS),
       hourlyLimit: MAX_SENDS_PER_HOUR,
     });
   });
@@ -338,6 +873,7 @@ async function createApp() {
         experienceSummary?: string;
         topSkills?: string[];
         shippedApps?: string[];
+        excludedCompanies?: string[];
       };
 
       const targetRoles = String(body.targetRoles || 'Senior iOS Developer, iOS & Flutter Developer').slice(0, 300);
@@ -347,143 +883,32 @@ async function createApp() {
       const maxResults = Math.min(Math.max(Number(body.maxResults) || 6, 3), 10);
       const topSkills = Array.isArray(body.topSkills) ? body.topSkills.slice(0, 25).join(', ') : keywords;
       const shippedApps = Array.isArray(body.shippedApps) ? body.shippedApps.slice(0, 8).join(', ') : '';
+      const excludedEmployers = await resolveAllExcludedEmployers(
+        Array.isArray(body.excludedCompanies) ? body.excludedCompanies : []
+      );
 
-      const prompt = [
-        `Search the live web for ${maxResults} real, current hiring opportunities for a Senior iOS & Flutter Developer matching this candidate profile:`,
-        `- Candidate: ${body.candidateName || 'Mahesh Giri'} (${body.candidateRole || 'Senior iOS & Flutter Developer'})`,
-        `- Experience: ${body.experienceSummary || '6+ years native iOS (Swift, SwiftUI, UIKit) + Flutter/GetX, Core Bluetooth (BLE), IoT/Alexa, CallKit VoIP, 25% cold-start improvement'}`,
-        `- Core Skills: ${topSkills}`,
-        shippedApps ? `- Live App Store Apps: ${shippedApps}` : '',
-        `- Target Roles: ${targetRoles}`,
-        `- Preferred Locations: ${locations}`,
-        workMode !== 'all' ? `- Work Mode Preference: ${workMode}` : '',
-        '',
-        'Requirements:',
-        '1. Use Google Search to find real companies actively hiring for iOS / Swift / Flutter / Mobile Engineer roles in those regions or remote.',
-        '2. For each opening, include the real official careers/job posting URL (`applyUrl`).',
-        '3. If the company publicly lists a real recruiting/careers/HR email address (e.g., careers@..., hr@..., talent@..., jobs@...) on their website or job listing, include it in `hrEmail`. NEVER fabricate or guess an email if none is publicly verifiable—leave `hrEmail` as an empty string "" when not publicly listed.',
-        '4. Return ONLY valid JSON matching this exact shape (no prose before or after):',
-        '{"jobs":[{"company":"","roleTitle":"","location":"","workMode":"Remote|Hybrid|Onsite","summary":"2 concise sentences describing the role and team","matchedSkills":["Swift","SwiftUI"],"whyGoodFit":"1 concise sentence explaining why Mahesh fits this specific company","hrEmail":"","hrContactName":"","applyUrl":"https://...","sourceName":"LinkedIn|Wellfound|Company Careers|Indeed|Naukri","salaryRange":""}]}',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction:
-          'You are a precise technical job search assistant. Always use Google Search to find real current openings and return strictly valid JSON with no markdown or commentary.',
-        input: prompt,
-        tools: [{ type: 'google_search' }],
-        store: false,
+      const { jobs, sources, excludedMatches } = await runGeminiJobDiscovery(ai, {
+        targetRoles,
+        locations,
+        workMode,
+        keywords,
+        maxResults,
+        candidateName: body.candidateName || 'Mahesh Giri',
+        candidateRole: body.candidateRole || 'Senior iOS & Flutter Developer',
+        experienceSummary:
+          body.experienceSummary ||
+          '6+ years native iOS (Swift, SwiftUI, UIKit) + Flutter/GetX, Core Bluetooth (BLE), IoT/Alexa, CallKit VoIP, 25% cold-start improvement',
+        topSkills,
+        shippedApps,
+        excludedEmployers,
       });
 
-      const rawText = interaction.output_text || '';
-      const sources: JobSourceCitation[] = [];
-      const seenUrls = new Set<string>();
-      for (const step of interaction.steps ?? []) {
-        if (step.type === 'model_output') {
-          for (const block of step.content ?? []) {
-            if (block.type === 'text') {
-              for (const ann of block.annotations ?? []) {
-                if (ann.type === 'url_citation' && ann.url) {
-                  const cleanUrl = sanitizeHttpUrl(ann.url);
-                  if (cleanUrl && !seenUrls.has(cleanUrl)) {
-                    seenUrls.add(cleanUrl);
-                    sources.push({ url: cleanUrl, title: ann.title });
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      let parsed: { jobs?: Array<Record<string, unknown>> };
-      try {
-        parsed = extractJsonFromModelText(rawText) as {
-          jobs?: Array<Record<string, unknown>>;
-        };
-      } catch {
-        // Fallback: structure grounded prose into strict JSON without fabricating data
-        const structuredPass = await ai.interactions.create({
-          model: 'gemini-4-hydrogen',
-          system_instruction:
-            'Extract only the real job opportunities already mentioned in the provided search notes into JSON. Never invent emails or URLs not present in the notes.',
-          input: `Search Notes:\n${rawText.slice(0, 12_000)}\n\nVerified URLs:\n${sources
-            .map((s) => `${s.title || 'Source'}: ${s.url}`)
-            .join('\n')}`,
-          generation_config: { thinking_level: 'low' },
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                jobs: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      company: { type: 'string' },
-                      roleTitle: { type: 'string' },
-                      location: { type: 'string' },
-                      workMode: { type: 'string' },
-                      summary: { type: 'string' },
-                      matchedSkills: { type: 'array', items: { type: 'string' } },
-                      whyGoodFit: { type: 'string' },
-                      hrEmail: { type: 'string' },
-                      hrContactName: { type: 'string' },
-                      applyUrl: { type: 'string' },
-                      sourceName: { type: 'string' },
-                      salaryRange: { type: 'string' },
-                    },
-                    required: ['company', 'roleTitle'],
-                  },
-                },
-              },
-              required: ['jobs'],
-            },
-          },
-        });
-        parsed = extractJsonFromModelText(structuredPass.output_text || '{"jobs":[]}') as {
-          jobs?: Array<Record<string, unknown>>;
-        };
-      }
-
-      const rawJobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
-      const jobs = rawJobs.slice(0, maxResults).map((item, idx) => {
-        const candidateEmail = typeof item.hrEmail === 'string' ? item.hrEmail.trim() : '';
-        const applyUrl = typeof item.applyUrl === 'string' ? sanitizeHttpUrl(item.applyUrl) : '';
-        const sourceFallback = sources[idx]?.url || sources[0]?.url || '';
-        return {
-          company: String(item.company || '').trim().slice(0, 120),
-          roleTitle: String(item.roleTitle || 'Senior iOS Developer').trim().slice(0, 140),
-          location: String(item.location || locations).trim().slice(0, 120),
-          workMode: String(item.workMode || 'Hybrid / Remote').trim().slice(0, 40),
-          summary: String(item.summary || '').trim().slice(0, 600),
-          matchedSkills: Array.isArray(item.matchedSkills)
-            ? item.matchedSkills
-                .filter((s): s is string => typeof s === 'string')
-                .map((s) => s.trim())
-                .filter(Boolean)
-                .slice(0, 10)
-            : [],
-          whyGoodFit: String(item.whyGoodFit || '').trim().slice(0, 400),
-          hrEmail:
-            isValidEmailAddress(candidateEmail) &&
-            !ADMIN_EMAILS.has(candidateEmail.toLowerCase())
-              ? candidateEmail
-              : '',
-          hrContactName: String(item.hrContactName || '').trim().slice(0, 100),
-          applyUrl: applyUrl || sourceFallback,
-          sourceUrl: sourceFallback || applyUrl,
-          sourceName: String(item.sourceName || 'Web Search').trim().slice(0, 60),
-          salaryRange: String(item.salaryRange || '').trim().slice(0, 80),
-        };
-      }).filter((job) => Boolean(job.company));
-
-      res.json({ jobs, sources });
+      res.json({
+        jobs,
+        sources,
+        excludedCount: excludedMatches.length,
+        excludedCompaniesBlocked: excludedMatches.map((m) => m.company),
+      });
     } catch (error) {
       console.error('Job discovery error:', error);
       const message =
@@ -529,93 +954,15 @@ async function createApp() {
         attachResumePdf?: boolean;
       };
 
-      const job = body.job ?? {};
-      const candidate = body.candidate ?? {};
-      const tone = body.tone || 'concise-executive';
-
-      const systemInstruction = [
-        'You are an executive technical recruiter and career strategist writing on behalf of a Senior iOS & Flutter Developer.',
-        'Write crisp, deeply authentic, human-sounding job application emails to HRs and Engineering Managers.',
-        'Rules:',
-        '- Zero clichés ("I am writing to express my utmost enthusiasm", "synergy", "passionate rockstar").',
-        '- Keep the email under 180–220 words so busy HRs read every word in 20 seconds.',
-        '- Lead immediately with role fit, years of experience, and concrete shipped proof (live App Store apps + 25% cold-start optimization).',
-        '- Include 3 sharp, scannable bullet points tailored specifically to the target company and role.',
-        '- End with a polite, confident call-to-action, notice period/availability, portfolio link, LinkedIn, and email signature.',
-        '- Do not invent experience or metrics that are not in the candidate profile.',
-      ].join('\n');
-
-      const prompt = [
-        `Target Company: ${job.company || 'Company'}`,
-        `Target Role: ${job.roleTitle || 'Senior iOS Developer'}`,
-        `Location: ${job.location || ''}`,
-        `HR / Recruiter Name: ${job.hrContactName || 'Hiring Team'}`,
-        `Role Summary: ${job.summary || ''}`,
-        `Matched Skills: ${(job.matchedSkills || []).join(', ')}`,
-        `Why Good Fit: ${job.whyGoodFit || ''}`,
-        `Tone: ${tone}`,
-        body.customNote ? `Extra Candidate Note to include: ${body.customNote}` : '',
-        `Resume PDF Attached: ${body.attachResumePdf !== false ? 'Yes (mention resume is attached)' : 'No (mention resume link on portfolio)'}`,
-        '',
-        'Candidate Profile:',
-        `- Name: ${candidate.name || 'Mahesh Giri'}`,
-        `- Headline Role: ${candidate.role || 'Senior iOS & Flutter Developer'}`,
-        `- Location: ${candidate.location || 'Mohali, Punjab, India'}`,
-        `- Availability / Notice Period: ${candidate.noticePeriod || 'Negotiable'}`,
-        `- Email: ${candidate.email || 'maheshgiri700@gmail.com'}`,
-        `- Portfolio URL: ${candidate.portfolioUrl || ''}`,
-        `- LinkedIn: ${candidate.linkedinUrl || ''}`,
-        `- Shipped Live App Store Apps: ${(candidate.shippedApps || []).join(', ')}`,
-        `- Experience Highlights: ${(candidate.experienceHighlights || []).join(' | ')}`,
-        `- Key Skills: ${(candidate.skills || []).slice(0, 25).join(', ')}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction: systemInstruction,
-        input: prompt,
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              subject: {
-                type: 'string',
-                description: 'Clear, professional email subject line under 110 characters.',
-              },
-              body: {
-                type: 'string',
-                description: 'Plain-text professional application email body with clean line breaks.',
-              },
-            },
-            required: ['subject', 'body'],
-          },
-        },
+      const draft = await generateTailoredEmailDraft(ai, {
+        job: body.job ?? {},
+        candidate: body.candidate ?? {},
+        tone: body.tone,
+        customNote: body.customNote,
+        attachResumePdf: body.attachResumePdf,
       });
 
-      const parsed = extractJsonFromModelText(interaction.output_text || '{}') as {
-        subject?: string;
-        body?: string;
-      };
-      const draftBody = String(parsed.body || '').trim();
-      if (draftBody.length < 20) {
-        res.status(502).json({
-          error: 'AI returned an incomplete email draft. Please click "Tailor with AI" to retry.',
-        });
-        return;
-      }
-
-      res.json({
-        subject: sanitizeEmailHeader(
-          parsed.subject || `Application for ${job.roleTitle} — ${candidate.name || 'Mahesh Giri'}`,
-          180
-        ),
-        body: draftBody,
-      });
+      res.json(draft);
     } catch (error) {
       console.error('Draft email error:', error);
       const message = error instanceof Error ? error.message : 'Unable to draft outreach email.';
@@ -651,6 +998,10 @@ async function createApp() {
         attachResumePdf?: boolean;
         resumeDataUrl?: string;
         resumeFileName?: string;
+        company?: string;
+        applyUrl?: string;
+        sourceUrl?: string;
+        excludedCompanies?: string[];
       };
 
       const toEmail = String(body.toEmail || '').trim();
@@ -663,6 +1014,27 @@ async function createApp() {
         res.status(400).json({ error: 'Please enter a valid HR recipient email address.' });
         return;
       }
+
+      // Hard server-side employer protection: never allow outbound outreach to current/previous employers
+      const excludedEmployers = await resolveAllExcludedEmployers(
+        Array.isArray(body.excludedCompanies) ? body.excludedCompanies : []
+      );
+      const exclusion = checkCompanyExclusion(
+        {
+          company: typeof body.company === 'string' ? body.company : '',
+          hrEmail: toEmail,
+          applyUrl: typeof body.applyUrl === 'string' ? body.applyUrl : '',
+          sourceUrl: typeof body.sourceUrl === 'string' ? body.sourceUrl : '',
+        },
+        excludedEmployers
+      );
+      if (exclusion.excluded) {
+        res.status(403).json({
+          error: `Blocked by Employer Protection: ${exclusion.reason || 'Recipient belongs to an excluded current/previous employer.'}`,
+        });
+        return;
+      }
+
       if (!subject || subject.length < 3) {
         res.status(400).json({ error: 'Email subject cannot be empty.' });
         return;
@@ -728,14 +1100,449 @@ async function createApp() {
     }
   });
 
+  app.post('/api/jobs/scheduled-run', requireAdminOrSchedulerAuth, async (req, res) => {
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured in server secrets.',
+      });
+      return;
+    }
+
+    if (schedulerRunInProgress) {
+      res.status(409).json({
+        error: 'A scheduled job automation run is already in progress. Please wait for it to finish.',
+      });
+      return;
+    }
+
+    schedulerRunInProgress = true;
+    try {
+      const body = (req.body ?? {}) as {
+        targetRoles?: string;
+        locations?: string;
+        workMode?: string;
+        keywords?: string;
+        emailTone?: string;
+        noticePeriod?: string;
+        portfolioUrl?: string;
+        maxResults?: number;
+        autoSend?: boolean;
+        dryRun?: boolean;
+        maxAutoSends?: number;
+        sendSummaryEmail?: boolean;
+        excludedCompanies?: string[];
+        previouslySentEmails?: string[];
+        previouslyAppliedKeys?: string[];
+        candidateName?: string;
+        candidateRole?: string;
+        candidateLocation?: string;
+        candidateEmail?: string;
+        linkedinUrl?: string;
+        experienceSummary?: string;
+        experienceHighlights?: string[];
+        shippedApps?: string[];
+        topSkills?: string[];
+        resumeDataUrl?: string;
+        resumeFileName?: string;
+      };
+
+      const targetRoles = String(
+        body.targetRoles || 'Senior iOS Developer, Lead iOS Engineer, iOS & Flutter Developer'
+      ).slice(0, 300);
+      const locations = String(
+        body.locations || 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India'
+      ).slice(0, 300);
+      const workMode = String(body.workMode || 'all').slice(0, 40);
+      const keywords = String(
+        body.keywords || 'Swift, SwiftUI, UIKit, Flutter, Core Bluetooth, IoT, CallKit, Mobile Architecture'
+      ).slice(0, 400);
+      const emailTone = String(body.emailTone || 'concise-executive').slice(0, 40);
+      const noticePeriod = String(body.noticePeriod || 'Immediate / Negotiable').slice(0, 80);
+      const portfolioUrl = resolveSafePublicPortfolioUrl(body.portfolioUrl || PUBLIC_PORTFOLIO_URL);
+      const maxResults = Math.min(Math.max(Number(body.maxResults) || 6, 3), 10);
+      const dryRun = Boolean(body.dryRun);
+      const autoSend = body.autoSend !== false && !dryRun;
+      const maxAutoSends = Math.min(Math.max(Number(body.maxAutoSends) || 5, 1), 10);
+      const sendSummaryEmail = body.sendSummaryEmail !== false && !dryRun;
+
+      const candidateName = String(body.candidateName || 'Mahesh Giri').slice(0, 100);
+      const candidateRole = String(body.candidateRole || 'Senior iOS & Flutter Developer').slice(0, 140);
+      const candidateLocation = String(body.candidateLocation || 'Mohali, Punjab, India').slice(0, 120);
+      const candidateEmail = isValidEmailAddress(String(body.candidateEmail || ''))
+        ? String(body.candidateEmail).trim()
+        : 'maheshgiri700@gmail.com';
+      const linkedinUrl =
+        sanitizeHttpUrl(String(body.linkedinUrl || '')) ||
+        'https://www.linkedin.com/in/mahesh-g-181a802a0';
+      const shippedApps = Array.isArray(body.shippedApps) && body.shippedApps.length > 0
+        ? body.shippedApps.slice(0, 8)
+        : [
+            'ZenCabs (5.0★)',
+            'jiPBX SIP VoIP (5.0★)',
+            'jiSECURE SmartHome (4.5★)',
+            'jiSECURE SmartOffice',
+            'Homeland Group',
+            'Amartex',
+            'Tryfineline',
+          ];
+      const topSkills =
+        Array.isArray(body.topSkills) && body.topSkills.length > 0
+          ? body.topSkills.slice(0, 25)
+          : keywords.split(',').map((k) => k.trim()).filter(Boolean);
+
+      // Merge baseline current/previous employers + live Firestore Experience + env + request list
+      const excludedEmployers = await resolveAllExcludedEmployers(
+        Array.isArray(body.excludedCompanies) ? body.excludedCompanies : []
+      );
+
+      const sentEmailSet = new Set(
+        (Array.isArray(body.previouslySentEmails) ? body.previouslySentEmails : [])
+          .filter((e): e is string => typeof e === 'string')
+          .slice(0, 500)
+          .map((e) => e.trim().toLowerCase())
+      );
+      const appliedKeySet = new Set(
+        (Array.isArray(body.previouslyAppliedKeys) ? body.previouslyAppliedKeys : [])
+          .filter((k): k is string => typeof k === 'string')
+          .slice(0, 500)
+          .map((k) => k.trim().toLowerCase())
+      );
+
+      const { jobs: discoveredJobs, sources, excludedMatches } = await runGeminiJobDiscovery(ai, {
+        targetRoles,
+        locations,
+        workMode,
+        keywords,
+        maxResults,
+        candidateName,
+        candidateRole,
+        experienceSummary:
+          body.experienceSummary ||
+          '6+ years native iOS (Swift, SwiftUI, UIKit) + Flutter/GetX, Core Bluetooth (BLE), IoT/Alexa, CallKit VoIP, 25% cold-start improvement',
+        topSkills: topSkills.join(', '),
+        shippedApps: shippedApps.join(', '),
+        excludedEmployers,
+      });
+
+      const smtp = getSmtpConfig();
+      const uploadedAttachment =
+        typeof body.resumeDataUrl === 'string' && body.resumeDataUrl
+          ? parseResumePdfDataUrl(body.resumeDataUrl, body.resumeFileName)
+          : null;
+      const resumeAttachment = uploadedAttachment ?? resolveDefaultResumePdfAttachment();
+      const transporter = autoSend && smtp.configured ? createSmtpTransporter(smtp) : null;
+      const fromField = smtp.from.includes('<')
+        ? smtp.from
+        : { name: candidateName, address: smtp.from };
+
+      let autoSentCount = 0;
+      let skippedNoEmailCount = 0;
+      let skippedDuplicateCount = 0;
+      let failedSendCount = 0;
+      const newlySentEmails: string[] = [];
+      const newlyAppliedKeys: string[] = [];
+      const sentRecords: Array<{ company: string; roleTitle: string; hrEmail: string; subject: string }> = [];
+      const manualFollowUps: Array<{ company: string; roleTitle: string; applyUrl: string }> = [];
+
+      const processedJobs: Array<
+        DiscoveredJobPayload & {
+          emailSubject: string;
+          emailBody: string;
+          status: 'drafted' | 'sent';
+          sentAt: string | null;
+          deliveryChannel: 'smtp' | null;
+          notes: string;
+        }
+      > = [];
+
+      for (const job of discoveredJobs) {
+        const appliedKey = `${job.company.toLowerCase()}::${job.roleTitle.toLowerCase()}`;
+        const normalizedEmail = job.hrEmail.trim().toLowerCase();
+
+        // Draft tailored email via Gemini (with deterministic fallback if AI returns incomplete draft)
+        let draft: { subject: string; body: string };
+        try {
+          draft = await generateTailoredEmailDraft(ai, {
+            job,
+            candidate: {
+              name: candidateName,
+              role: candidateRole,
+              location: candidateLocation,
+              email: candidateEmail,
+              linkedinUrl,
+              portfolioUrl,
+              noticePeriod,
+              experienceHighlights: body.experienceHighlights || [
+                'iOS & Flutter Developer: 25% faster app loading times, Core Bluetooth (BLE), real-time signal visualization, and IoT Smart Home/Office delivery.',
+              ],
+              shippedApps,
+              skills: topSkills,
+            },
+            tone: emailTone,
+            attachResumePdf: true,
+          });
+        } catch {
+          draft = buildFallbackScheduledEmail(job, portfolioUrl, noticePeriod);
+        }
+
+        // Defense-in-depth re-check right before considering auto-send
+        const sendTimeExclusion = checkCompanyExclusion(job, excludedEmployers);
+        if (sendTimeExclusion.excluded) {
+          excludedMatches.push({
+            company: job.company,
+            matchedRule: sendTimeExclusion.matchedRule || job.company,
+            reason: sendTimeExclusion.reason || 'Matched excluded employer',
+          });
+          continue;
+        }
+
+        if (!isValidEmailAddress(job.hrEmail)) {
+          skippedNoEmailCount += 1;
+          manualFollowUps.push({
+            company: job.company,
+            roleTitle: job.roleTitle,
+            applyUrl: job.applyUrl || job.sourceUrl,
+          });
+          processedJobs.push({
+            ...job,
+            emailSubject: draft.subject,
+            emailBody: draft.body,
+            status: 'drafted',
+            sentAt: null,
+            deliveryChannel: null,
+            notes: 'Discovered by Auto-Scheduler (no public HR email found—apply via portal link).',
+          });
+          continue;
+        }
+
+        if (sentEmailSet.has(normalizedEmail) || appliedKeySet.has(appliedKey)) {
+          skippedDuplicateCount += 1;
+          processedJobs.push({
+            ...job,
+            emailSubject: draft.subject,
+            emailBody: draft.body,
+            status: 'drafted',
+            sentAt: null,
+            deliveryChannel: null,
+            notes: 'Skipped auto-send: already contacted in a previous run.',
+          });
+          continue;
+        }
+
+        if (!autoSend || !transporter || !resumeAttachment || autoSentCount >= maxAutoSends) {
+          processedJobs.push({
+            ...job,
+            emailSubject: draft.subject,
+            emailBody: draft.body,
+            status: 'drafted',
+            sentAt: null,
+            deliveryChannel: null,
+            notes: dryRun
+              ? 'Dry run: draft ready (not sent).'
+              : autoSentCount >= maxAutoSends
+                ? `Queued as draft: reached max auto-sends per run (${maxAutoSends}).`
+                : 'Queued as draft: SMTP or resume PDF not ready.',
+          });
+          continue;
+        }
+
+        if (!reserveSendQuota()) {
+          processedJobs.push({
+            ...job,
+            emailSubject: draft.subject,
+            emailBody: draft.body,
+            status: 'drafted',
+            sentAt: null,
+            deliveryChannel: null,
+            notes: `Queued as draft: hourly SMTP rate limit (${MAX_SENDS_PER_HOUR}/hr) reached.`,
+          });
+          continue;
+        }
+
+        let sendSucceeded = false;
+        try {
+          await transporter.sendMail({
+            from: fromField,
+            to: job.hrEmail.trim(),
+            replyTo: candidateEmail,
+            subject: draft.subject,
+            text: draft.body,
+            attachments: [
+              {
+                filename: resumeAttachment.filename,
+                content: resumeAttachment.content,
+                contentType: 'application/pdf',
+              },
+            ],
+          });
+          sendSucceeded = true;
+          autoSentCount += 1;
+          const sentAt = new Date().toISOString();
+          sentEmailSet.add(normalizedEmail);
+          appliedKeySet.add(appliedKey);
+          newlySentEmails.push(normalizedEmail);
+          newlyAppliedKeys.push(appliedKey);
+          sentRecords.push({
+            company: job.company,
+            roleTitle: job.roleTitle,
+            hrEmail: job.hrEmail.trim(),
+            subject: draft.subject,
+          });
+          processedJobs.push({
+            ...job,
+            emailSubject: draft.subject,
+            emailBody: draft.body,
+            status: 'sent',
+            sentAt,
+            deliveryChannel: 'smtp',
+            notes: `Auto-sent via daily scheduler with ${resumeAttachment.filename}.`,
+          });
+
+          // Gentle 1.5s spacing between outbound HR emails
+          if (autoSentCount < maxAutoSends) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+          }
+        } catch (sendErr) {
+          failedSendCount += 1;
+          const errMsg = sendErr instanceof Error ? sendErr.message : 'SMTP send failed';
+          processedJobs.push({
+            ...job,
+            emailSubject: draft.subject,
+            emailBody: draft.body,
+            status: 'drafted',
+            sentAt: null,
+            deliveryChannel: null,
+            notes: `Auto-send failed (${errMsg}). Saved as draft for manual retry.`,
+          });
+        } finally {
+          releaseSendQuota(sendSucceeded);
+        }
+      }
+
+      // Send concise daily digest email to Mahesh so he has full visibility into automated outreach
+      let summaryEmailSent = false;
+      const summaryRecipient = (process.env.JOB_SUMMARY_EMAIL || candidateEmail).trim();
+      if (sendSummaryEmail && smtp.configured && isValidEmailAddress(summaryRecipient)) {
+        try {
+          const digestTransporter = transporter ?? createSmtpTransporter(smtp);
+          const digestLines = [
+            `Hi ${candidateName},`,
+            '',
+            `Here is your Daily AI Job Automation summary (${new Date().toUTCString()}):`,
+            '',
+            `• Safe matching openings discovered: ${processedJobs.length}`,
+            `• Applications auto-sent via SMTP: ${autoSentCount}`,
+            `• Current/previous employer posts blocked: ${excludedMatches.length}`,
+            `• Skipped (no public HR email — direct portal apply): ${skippedNoEmailCount}`,
+            `• Skipped (already applied earlier): ${skippedDuplicateCount}`,
+            failedSendCount > 0 ? `• Failed sends (saved as drafts): ${failedSendCount}` : '',
+            '',
+            `Protected / Excluded Employers Enforced: ${excludedEmployers.join(', ')}`,
+            '',
+            ...(sentRecords.length > 0
+              ? [
+                  'AUTO-SENT APPLICATIONS:',
+                  ...sentRecords.map(
+                    (r, i) => `${i + 1}. ${r.company} — ${r.roleTitle}\n   To: ${r.hrEmail}\n   Subject: ${r.subject}`
+                  ),
+                  '',
+                ]
+              : []),
+            ...(manualFollowUps.length > 0
+              ? [
+                  'DIRECT APPLY LINKS (No Public HR Email Listed):',
+                  ...manualFollowUps.map(
+                    (m, i) => `${i + 1}. ${m.company} — ${m.roleTitle}\n   Apply: ${m.applyUrl || 'Search on careers page'}`
+                  ),
+                  '',
+                ]
+              : []),
+            ...(excludedMatches.length > 0
+              ? [
+                  'BLOCKED BY EMPLOYER PROTECTION:',
+                  ...excludedMatches.map((b) => `• ${b.company} (${b.reason})`),
+                  '',
+                ]
+              : []),
+            'Manage your pipeline or adjust excluded companies anytime in Portfolio Admin → Job Automation.',
+          ].filter((line) => line !== '');
+
+          await digestTransporter.sendMail({
+            from: fromField,
+            to: summaryRecipient,
+            subject: sanitizeEmailHeader(
+              `Daily Job Automation Digest: ${autoSentCount} Auto-Sent, ${processedJobs.length} Found`,
+              180
+            ),
+            text: digestLines.join('\n'),
+          });
+          summaryEmailSent = true;
+        } catch (digestError) {
+          console.error('Failed to send daily job digest email:', digestError);
+        }
+      }
+
+      const runSummary: SchedulerRunSummary = {
+        runAt: new Date().toISOString(),
+        dryRun,
+        discoveredCount: processedJobs.length,
+        excludedCount: excludedMatches.length,
+        excludedCompaniesBlocked: excludedMatches.map((m) => m.company),
+        autoSentCount,
+        skippedNoEmailCount,
+        skippedDuplicateCount,
+        failedSendCount,
+        summaryEmailSent,
+      };
+
+      res.json({
+        ok: true,
+        runSummary,
+        jobs: processedJobs,
+        sources,
+        excludedEmployersUsed: excludedEmployers,
+        newlySentEmails,
+        newlyAppliedKeys,
+      });
+    } catch (error) {
+      console.error('Scheduled job run failed:', error);
+      const message =
+        error instanceof Error ? error.message : 'Scheduled job automation run failed.';
+      res.status(502).json({ error: message });
+    } finally {
+      schedulerRunInProgress = false;
+    }
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
   });
 
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+      },
+      plugins: hmrDisabled
+        ? [
+            {
+              name: 'disable-vite-client-ws-when-hmr-off',
+              transform(code, id) {
+                if (id.includes('vite/dist/client/client.mjs')) {
+                  return code.replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR WebSocket disabled when DISABLE_HMR=true */'
+                  );
+                }
+              },
+            },
+          ]
+        : [],
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -747,12 +1554,12 @@ async function createApp() {
     });
   }
 
-  return app;
+  return httpServer;
 }
 
 createApp()
-  .then((app) => {
-    app.listen(PORT, '0.0.0.0', () => {
+  .then((httpServer) => {
+    httpServer.listen(PORT, '0.0.0.0', () => {
       console.log(`Portfolio server running at http://0.0.0.0:${PORT}`);
     });
   })

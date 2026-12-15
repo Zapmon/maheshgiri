@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -11,10 +12,12 @@ import {
   Loader2,
   Mail,
   Paperclip,
+  Play,
   Plus,
   RefreshCw,
   Search,
   Send,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -26,7 +29,9 @@ import {
   buildDeterministicProfessionalEmail,
   buildGmailComposeUrl,
   buildOutreachMailtoUrl,
+  checkCompanyExclusion,
   computeSkillOverlap,
+  extractExcludedEmployerList,
   extractPortfolioSkillList,
   isValidEmailAddress,
   loadJobAutomationStore,
@@ -38,6 +43,7 @@ import {
   type JobOpportunity,
   type JobOutreachStatus,
   type JobSourceCitation,
+  type SchedulerRunSummary,
   type WorkModeFilter,
 } from '../../utils/jobAutomation';
 import {
@@ -60,6 +66,7 @@ interface ServerCapabilities {
   aiDiscoveryAvailable: boolean;
   smtpConfigured: boolean;
   smtpFrom: string | null;
+  schedulerSecretConfigured: boolean;
 }
 
 interface BatchRunItem {
@@ -121,6 +128,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
     aiDiscoveryAvailable: false,
     smtpConfigured: false,
     smtpFrom: null,
+    schedulerSecretConfigured: false,
   });
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(() => {
@@ -132,6 +140,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
   const [queueSearch, setQueueSearch] = useState('');
 
   const [discovering, setDiscovering] = useState(false);
+  const [runningScheduler, setRunningScheduler] = useState<'live' | 'dry' | null>(null);
+  const [showCronSetup, setShowCronSetup] = useState(false);
   const [draftingId, setDraftingId] = useState<string | null>(null);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [verifyingSmtp, setVerifyingSmtp] = useState(false);
@@ -162,13 +172,25 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const portfolioSkills = useMemo(() => extractPortfolioSkillList(content), [content]);
+  const experienceEmployerNames = useMemo(
+    () => content.experience.map((exp) => exp.company.trim()).filter(Boolean),
+    [content.experience]
+  );
+  const activeExcludedEmployers = useMemo(
+    () =>
+      extractExcludedEmployerList(
+        experienceEmployerNames,
+        store.preferences.excludedCompanies
+      ),
+    [experienceEmployerNames, store.preferences.excludedCompanies]
+  );
 
   // Persist job store to localStorage
   useEffect(() => {
     saveJobAutomationStore(store);
   }, [store]);
 
-  // Detect live backend capabilities (Gemini Search + SMTP)
+  // Detect live backend capabilities (Gemini Search + SMTP + Scheduler)
   useEffect(() => {
     let active = true;
     fetch('/api/jobs/capabilities')
@@ -178,6 +200,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           aiDiscoveryAvailable?: boolean;
           smtpConfigured?: boolean;
           smtpFrom?: string | null;
+          schedulerSecretConfigured?: boolean;
         };
         if (!active) return;
         setCapabilities({
@@ -186,6 +209,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           aiDiscoveryAvailable: Boolean(data.aiDiscoveryAvailable),
           smtpConfigured: Boolean(data.smtpConfigured),
           smtpFrom: data.smtpFrom ?? null,
+          schedulerSecretConfigured: Boolean(data.schedulerSecretConfigured),
         });
       })
       .catch(() => {
@@ -196,6 +220,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           aiDiscoveryAvailable: false,
           smtpConfigured: false,
           smtpFrom: null,
+          schedulerSecretConfigured: false,
         });
       });
 
@@ -365,12 +390,14 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           experienceSummary,
           topSkills: portfolioSkills.slice(0, 25),
           shippedApps: content.liveApps.map((app) => `${app.name} (${app.category})`),
+          excludedCompanies: activeExcludedEmployers,
         }),
       });
 
       const payload = await safeReadJson<{
         jobs?: Array<Partial<JobOpportunity>>;
         sources?: JobSourceCitation[];
+        excludedCount?: number;
         error?: string;
       }>(response);
 
@@ -381,7 +408,9 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       const incomingRaw = Array.isArray(payload.jobs) ? payload.jobs : [];
       if (incomingRaw.length === 0) {
         setPanelError(
-          'No matching live job listings were returned for those filters. Try broadening locations or target roles.'
+          payload.excludedCount && payload.excludedCount > 0
+            ? `Filtered out ${payload.excludedCount} opening(s) from your current/previous employers. No other matching roles found—try broadening locations or target roles.`
+            : 'No matching live job listings were returned for those filters. Try broadening locations or target roles.'
         );
         return;
       }
@@ -393,6 +422,9 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       const createdJobs: JobOpportunity[] = [];
       incomingRaw.forEach((raw, idx) => {
         const normalized = normalizeJobOpportunity(raw, idx);
+        if (checkCompanyExclusion(normalized, activeExcludedEmployers).excluded) {
+          return;
+        }
         const dedupeKey = `${normalized.company.toLowerCase()}::${normalized.roleTitle.toLowerCase()}`;
         if (existingKeys.has(dedupeKey)) {
           return;
@@ -420,16 +452,157 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         setSelectedJobId(createdJobs[0].id);
       }
 
+      const blockedNote =
+        payload.excludedCount && payload.excludedCount > 0
+          ? ` (${payload.excludedCount} current/previous employer listing blocked)`
+          : '';
       onNotify(
         createdJobs.length > 0
-          ? `Found ${createdJobs.length} matching job opening${createdJobs.length === 1 ? '' : 's'} and drafted tailored HR emails.`
-          : 'All discovered openings are already in your outreach pipeline.'
+          ? `Found ${createdJobs.length} matching job opening${createdJobs.length === 1 ? '' : 's'} and drafted tailored HR emails${blockedNote}.`
+          : `All discovered openings are already in your outreach pipeline${blockedNote}.`
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Unable to discover matching jobs.';
       setPanelError(msg);
     } finally {
       setDiscovering(false);
+    }
+  };
+
+  const handleRunAutoScheduler = async (dryRun: boolean) => {
+    setPanelError(null);
+    if (!capabilities.serverReachable || !capabilities.aiDiscoveryAvailable) {
+      setPanelError(
+        'Auto-Scheduler requires GEMINI_API_KEY configured on the server. Select GEMINI_API_KEY in Settings -> Secrets and republish.'
+      );
+      return;
+    }
+    if (!dryRun && store.preferences.autoSendEnabled && !capabilities.smtpConfigured) {
+      setPanelError(
+        'SMTP credentials are not configured yet. Configure SMTP secrets (with Gmail App Password) or click "Dry Run (Preview)" to discover and draft without sending.'
+      );
+      return;
+    }
+
+    setRunningScheduler(dryRun ? 'dry' : 'live');
+    try {
+      const headers = await getAdminAuthHeader();
+      const experienceSummary = content.experience
+        .map((exp) => `${exp.role} at ${exp.company} (${exp.period}): ${exp.highlight}`)
+        .join(' | ');
+      const previouslySentEmails = store.jobs
+        .filter((j) => (j.status === 'sent' || j.status === 'replied' || j.status === 'interview') && j.hrEmail)
+        .map((j) => j.hrEmail.trim().toLowerCase());
+      const previouslyAppliedKeys = store.jobs
+        .filter((j) => j.status === 'sent' || j.status === 'replied' || j.status === 'interview')
+        .map((j) => `${j.company.toLowerCase()}::${j.roleTitle.toLowerCase()}`);
+
+      const response = await fetch('/api/jobs/scheduled-run', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          targetRoles: store.preferences.targetRoles,
+          locations: store.preferences.locations,
+          workMode: store.preferences.workMode,
+          keywords: store.preferences.keywords,
+          emailTone: store.preferences.emailTone,
+          noticePeriod: store.preferences.noticePeriod,
+          portfolioUrl: store.preferences.portfolioUrl,
+          maxResults: store.preferences.maxResults,
+          autoSend: store.preferences.autoSendEnabled,
+          dryRun,
+          maxAutoSends: store.preferences.maxAutoSendsPerRun,
+          sendSummaryEmail: store.preferences.sendDailySummaryEmail,
+          excludedCompanies: activeExcludedEmployers,
+          previouslySentEmails,
+          previouslyAppliedKeys,
+          candidateName: content.profile.name,
+          candidateRole: content.profile.role,
+          candidateLocation: content.profile.location,
+          candidateEmail: content.profile.email,
+          linkedinUrl: content.profile.linkedinUrl,
+          experienceSummary,
+          experienceHighlights: content.experience.map(
+            (exp) => `${exp.role} at ${exp.company} (${exp.period}): ${exp.highlight}`
+          ),
+          shippedApps: content.liveApps.map((app) => `${app.name} (${app.category})`),
+          topSkills: portfolioSkills.slice(0, 25),
+          resumeDataUrl: cloudAssets.resumePdf?.dataUrl || undefined,
+          resumeFileName: resolvedResumeFileName,
+        }),
+      });
+
+      const payload = await safeReadJson<{
+        ok?: boolean;
+        runSummary?: SchedulerRunSummary;
+        jobs?: Array<Partial<JobOpportunity>>;
+        sources?: JobSourceCitation[];
+        error?: string;
+      }>(response);
+
+      if (!response.ok || !payload.ok) {
+        throw new Error(payload.error || `Scheduled run failed (${response.status}).`);
+      }
+
+      const incoming = Array.isArray(payload.jobs) ? payload.jobs : [];
+      const existingByKey = new Map(
+        store.jobs.map((j) => [`${j.company.toLowerCase()}::${j.roleTitle.toLowerCase()}`, j])
+      );
+
+      const mergedNewJobs: JobOpportunity[] = [];
+      const updatedExisting = new Map<string, JobOpportunity>();
+      incoming.forEach((raw, idx) => {
+        const normalized = normalizeJobOpportunity(raw, idx);
+        const key = `${normalized.company.toLowerCase()}::${normalized.roleTitle.toLowerCase()}`;
+        const existing = existingByKey.get(key);
+        if (existing) {
+          if (normalized.status === 'sent' && existing.status !== 'sent') {
+            updatedExisting.set(existing.id, {
+              ...existing,
+              status: 'sent',
+              sentAt: normalized.sentAt || new Date().toISOString(),
+              deliveryChannel: 'smtp',
+              emailSubject: normalized.emailSubject || existing.emailSubject,
+              emailBody: normalized.emailBody || existing.emailBody,
+              notes: normalized.notes || existing.notes,
+            });
+          }
+          return;
+        }
+        existingByKey.set(key, normalized);
+        mergedNewJobs.push(normalized);
+      });
+
+      const nowIso = new Date().toISOString();
+      setStore((prev) => ({
+        ...prev,
+        jobs: [
+          ...mergedNewJobs,
+          ...prev.jobs.map((j) => updatedExisting.get(j.id) ?? j),
+        ],
+        lastSearchAt: nowIso,
+        lastSources: Array.isArray(payload.sources) ? payload.sources : prev.lastSources,
+        lastSchedulerRun: payload.runSummary ?? prev.lastSchedulerRun ?? null,
+      }));
+
+      if (mergedNewJobs[0]) {
+        setSelectedJobId(mergedNewJobs[0].id);
+      }
+
+      const s = payload.runSummary;
+      if (s) {
+        onNotify(
+          dryRun
+            ? `Dry Run complete: ${s.discoveredCount} safe jobs drafted, ${s.excludedCount} employer listing(s) blocked.`
+            : `Auto-Scheduler complete: ${s.autoSentCount} HR email${s.autoSentCount === 1 ? '' : 's'} sent, ${s.discoveredCount} safe openings found, ${s.excludedCount} employer listing(s) blocked.`
+        );
+      }
+    } catch (error) {
+      setPanelError(
+        error instanceof Error ? error.message : 'Unable to complete scheduled job run.'
+      );
+    } finally {
+      setRunningScheduler(null);
     }
   };
 
@@ -515,6 +688,14 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
   };
 
   const sendSingleJobViaSmtp = async (job: JobOpportunity): Promise<{ ok: boolean; error?: string }> => {
+    const exclusion = checkCompanyExclusion(job, activeExcludedEmployers);
+    if (exclusion.excluded) {
+      return {
+        ok: false,
+        error: `Blocked by Employer Protection: ${exclusion.reason || 'Current or previous employer.'}`,
+      };
+    }
+
     try {
       const headers = await getAdminAuthHeader();
       const response = await fetch('/api/jobs/send-email', {
@@ -529,6 +710,10 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           attachResumePdf: job.attachResumePdf,
           resumeDataUrl: cloudAssets.resumePdf?.dataUrl || undefined,
           resumeFileName: resolvedResumeFileName,
+          company: job.company,
+          applyUrl: job.applyUrl,
+          sourceUrl: job.sourceUrl,
+          excludedCompanies: activeExcludedEmployers,
         }),
       });
       const payload = await safeReadJson<{ ok?: boolean; sentAt?: string; error?: string }>(
@@ -646,6 +831,20 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       setManualError('Please enter a valid HR email address (or leave blank to fill later).');
       return;
     }
+    const manualExclusion = checkCompanyExclusion(
+      {
+        company: manualCompany,
+        hrEmail: manualHrEmail,
+        applyUrl: manualApplyUrl,
+      },
+      activeExcludedEmployers
+    );
+    if (manualExclusion.excluded) {
+      setManualError(
+        `Blocked by Employer Protection: ${manualExclusion.reason}. Remove it from Excluded Companies only if you truly intend to apply.`
+      );
+      return;
+    }
 
     const created = normalizeJobOpportunity(
       {
@@ -758,11 +957,12 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         (job) =>
           checkedIds.has(job.id) &&
           (job.status === 'discovered' || job.status === 'drafted') &&
+          !checkCompanyExclusion(job, activeExcludedEmployers).excluded &&
           isValidEmailAddress(job.hrEmail) &&
           job.emailSubject.trim().length > 0 &&
           job.emailBody.trim().length >= 20
       ),
-    [store.jobs, checkedIds]
+    [store.jobs, checkedIds, activeExcludedEmployers]
   );
 
   const toggleSelectAllReady = () => {
@@ -770,6 +970,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       .filter(
         (j) =>
           isValidEmailAddress(j.hrEmail) &&
+          !checkCompanyExclusion(j, activeExcludedEmployers).excluded &&
           (j.status === 'discovered' || j.status === 'drafted')
       )
       .map((j) => j.id);
@@ -777,6 +978,14 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
     const allSelected = readyIds.every((id) => checkedIds.has(id));
     setCheckedIds(allSelected ? new Set() : new Set(readyIds));
   };
+
+  const selectedJobExclusion = useMemo(
+    () =>
+      selectedJob
+        ? checkCompanyExclusion(selectedJob, activeExcludedEmployers)
+        : { excluded: false, matchedRule: null, reason: null },
+    [selectedJob, activeExcludedEmployers]
+  );
 
   const selectedWordCount = selectedJob
     ? selectedJob.emailBody.trim().split(/\s+/).filter(Boolean).length
@@ -1079,6 +1288,248 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
             </button>
           </div>
         </div>
+      </section>
+
+      {/* 1.5 Daily Auto-Scheduler & Current/Previous Employer Protection */}
+      <section className={ADMIN_CARD_CLASS} aria-labelledby="auto-scheduler-heading">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4 pb-5 border-b border-slate-200/80 dark:border-slate-800/80">
+          <div className="max-w-2xl">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Employer Protection Active</span>
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                ·
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
+                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Daily Cron · 9:00 AM IST</span>
+              </span>
+            </div>
+            <h3
+              id="auto-scheduler-heading"
+              className="mt-1 font-display text-base font-bold text-slate-950 dark:text-slate-50"
+            >
+              Daily AI Job Scheduler &amp; Auto-Send Guardrails
+            </h3>
+            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Automatically finds matching iOS &amp; Flutter openings, drafts tailored emails, and
+              dispatches verified HR outreach with your Resume PDF—while strictly blocking your
+              current and previous employers across company names, email domains, and career links.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={runningScheduler !== null}
+              onClick={() => handleRunAutoScheduler(true)}
+              className={`${ADMIN_SECONDARY_BTN_CLASS} disabled:opacity-60`}
+            >
+              {runningScheduler === 'dry' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Running Preview…</span>
+                </>
+              ) : (
+                <>
+                  <Search className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Dry Run (Preview)</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={runningScheduler !== null}
+              onClick={() => handleRunAutoScheduler(false)}
+              className={`${ADMIN_PRIMARY_BTN_CLASS} disabled:opacity-60`}
+            >
+              {runningScheduler === 'live' ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Running Auto-Send…</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Run Auto-Scheduler Now</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+          {/* Employer Blocklist (Auto-synced from Experience + Custom) */}
+          <div className="lg:col-span-7 space-y-3">
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="jobs-excluded-companies" className={ADMIN_LABEL_CLASS}>
+                  Protected Current &amp; Previous Employers (Never Apply)
+                </label>
+                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  {activeExcludedEmployers.length} blocked on server &amp; client
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {activeExcludedEmployers.map((company) => (
+                  <span
+                    key={company}
+                    className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200"
+                  >
+                    <ShieldCheck className="w-3 h-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                    <span>{company}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <input
+                id="jobs-excluded-companies"
+                type="text"
+                value={store.preferences.excludedCompanies}
+                onChange={(e) =>
+                  setStore((prev) => ({
+                    ...prev,
+                    preferences: { ...prev.preferences, excludedCompanies: e.target.value },
+                  }))
+                }
+                placeholder="Add extra companies or domains to block (comma-separated, e.g. Sister Company, @agency.com)…"
+                className={`${ADMIN_INPUT_CLASS} text-xs`}
+              />
+              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                All employers in your Portfolio Experience section are automatically locked here and
+                re-verified on the server before every SMTP email.
+              </p>
+            </div>
+          </div>
+
+          {/* Auto-Send Toggles & Daily Cron Setup */}
+          <div className="lg:col-span-5 space-y-3 rounded-xl bg-slate-50/80 dark:bg-slate-900/50 border border-slate-200/80 dark:border-slate-800/80 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={store.preferences.autoSendEnabled}
+                  onChange={(e) =>
+                    setStore((prev) => ({
+                      ...prev,
+                      preferences: { ...prev.preferences, autoSendEnabled: e.target.checked },
+                    }))
+                  }
+                  className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-[#0066CC]"
+                />
+                <span>Auto-send verified HR emails via SMTP</span>
+              </label>
+              <select
+                aria-label="Max auto-sends per run"
+                value={store.preferences.maxAutoSendsPerRun}
+                onChange={(e) =>
+                  setStore((prev) => ({
+                    ...prev,
+                    preferences: {
+                      ...prev.preferences,
+                      maxAutoSendsPerRun: Number(e.target.value) || 5,
+                    },
+                  }))
+                }
+                className="rounded-md bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs text-slate-800 dark:text-slate-200"
+              >
+                <option value={3}>Max 3 / run</option>
+                <option value={5}>Max 5 / run</option>
+                <option value={8}>Max 8 / run</option>
+                <option value={10}>Max 10 / run</option>
+              </select>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={store.preferences.sendDailySummaryEmail}
+                onChange={(e) =>
+                  setStore((prev) => ({
+                    ...prev,
+                    preferences: {
+                      ...prev.preferences,
+                      sendDailySummaryEmail: e.target.checked,
+                    },
+                  }))
+                }
+                className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-[#0066CC]"
+              />
+              <span>Email daily summary digest to {content.profile.email}</span>
+            </label>
+
+            <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800/70 flex items-center justify-between gap-2 text-[11px]">
+              <span
+                className={
+                  capabilities.schedulerSecretConfigured
+                    ? 'font-medium text-emerald-700 dark:text-emerald-400'
+                    : 'text-amber-700 dark:text-amber-400'
+                }
+              >
+                {capabilities.schedulerSecretConfigured
+                  ? 'Daily Cron Secret Configured'
+                  : 'Add JOB_SCHEDULER_SECRET for daily GitHub cron'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowCronSetup((prev) => !prev)}
+                className="font-semibold text-[#0066CC] dark:text-sky-400 hover:underline whitespace-nowrap"
+              >
+                {showCronSetup ? 'Hide Cron Setup' : 'Cron Setup Guide'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {store.lastSchedulerRun && (
+          <div className="mt-4 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+            <span>
+              <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                Last {store.lastSchedulerRun.dryRun ? 'Dry Run' : 'Auto-Scheduler Run'}:
+              </strong>{' '}
+              {new Date(store.lastSchedulerRun.runAt).toLocaleString()}
+            </span>
+            <span>
+              {store.lastSchedulerRun.discoveredCount} safe found ·{' '}
+              <strong className="text-emerald-700 dark:text-emerald-400">
+                {store.lastSchedulerRun.autoSentCount} auto-sent
+              </strong>{' '}
+              · {store.lastSchedulerRun.excludedCount} employer blocked ·{' '}
+              {store.lastSchedulerRun.skippedNoEmailCount} portal-only
+            </span>
+          </div>
+        )}
+
+        {showCronSetup && (
+          <div className="mt-4 rounded-xl bg-slate-950 text-slate-200 border border-slate-800 p-4 text-xs space-y-2 leading-relaxed">
+            <p className="font-semibold text-white">
+              Automatic Daily Run at 9:00 AM IST (GitHub Actions Workflow Included)
+            </p>
+            <ol className="list-decimal list-inside space-y-1 text-slate-300">
+              <li>
+                Create any strong 24+ character secret key and add it as{' '}
+                <code className="text-sky-300">JOB_SCHEDULER_SECRET</code> in{' '}
+                <strong>AI Studio → Settings → Secrets</strong>, then republish this app.
+              </li>
+              <li>
+                In your GitHub repo (<strong>Zapmon/maheshgiri → Settings → Secrets → Actions</strong>),
+                add the exact same <code className="text-sky-300">JOB_SCHEDULER_SECRET</code> (and
+                optionally <code className="text-sky-300">JOB_SCHEDULER_URL</code> pointing to your
+                published AI Studio URL).
+              </li>
+              <li>
+                Push this repo to GitHub—the included{' '}
+                <code className="text-sky-300">.github/workflows/job-scheduler.yml</code> runs every
+                morning at <strong>9:00 AM IST</strong> (or click <em>Run workflow</em> in GitHub
+                Actions anytime) and remembers already-contacted HRs across runs.
+              </li>
+            </ol>
+          </div>
+        )}
       </section>
 
       {panelError && (
@@ -1673,12 +2124,26 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                   </p>
                 )}
 
+                {selectedJobExclusion.excluded && (
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 px-3.5 py-2.5 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2"
+                  >
+                    <ShieldCheck className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>
+                      <strong>Blocked by Employer Protection:</strong> {selectedJobExclusion.reason}.
+                      Outbound SMTP sending is disabled for current and previous employers.
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2.5">
                   {capabilities.smtpConfigured && (
                     <button
                       type="button"
                       disabled={
                         batchRunning ||
+                        selectedJobExclusion.excluded ||
                         !isValidEmailAddress(selectedJob.hrEmail) ||
                         sendingId === selectedJob.id ||
                         !selectedJob.emailSubject.trim() ||

@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getDefaultPortfolioContent } from './portfolioStore';
 import {
+  DEFAULT_EXCLUDED_EMPLOYERS,
   PUBLIC_PORTFOLIO_URL,
   buildDeterministicProfessionalEmail,
   buildGmailComposeUrl,
   buildOutreachMailtoUrl,
+  checkCompanyExclusion,
   computeSkillOverlap,
+  extractExcludedEmployerList,
   extractJsonFromModelText,
   isValidEmailAddress,
   parseImportedJobAutomationStore,
@@ -153,4 +156,79 @@ test('parseImportedJobAutomationStore validates backups and rejects malformed JS
   const invalid = parseImportedJobAutomationStore('{"notJobs":true}');
   assert.equal(invalid.ok, false);
 });
+
+test('checkCompanyExclusion blocks current and previous employers across names, email domains, and URLs', () => {
+  const excluded = extractExcludedEmployerList(
+    ['ToXSL Technologies', 'Zapbuild Technologies'],
+    'Acme Corp, @secretlabs.io'
+  );
+  assert.ok(excluded.includes(DEFAULT_EXCLUDED_EMPLOYERS[0]));
+  assert.ok(excluded.includes(DEFAULT_EXCLUDED_EMPLOYERS[1]));
+
+  // Direct and legal-suffix variations of current employer
+  assert.equal(
+    checkCompanyExclusion({ company: 'ToXSL Technologies Pvt Ltd' }, excluded).excluded,
+    true
+  );
+  assert.equal(checkCompanyExclusion({ company: 'ToXSL' }, excluded).excluded, true);
+  assert.equal(
+    checkCompanyExclusion({ company: 'Stealth Hiring', hrEmail: 'hr@toxsl.com' }, excluded).excluded,
+    true
+  );
+  assert.equal(
+    checkCompanyExclusion(
+      { company: 'Mobile Agency', applyUrl: 'https://www.linkedin.com/company/toxsl-technologies/jobs' },
+      excluded
+    ).excluded,
+    true
+  );
+
+  // Previous employer variations
+  assert.equal(
+    checkCompanyExclusion({ company: 'Zapbuild Technologies Private Limited' }, excluded).excluded,
+    true
+  );
+  assert.equal(
+    checkCompanyExclusion({ company: 'Mohali Studio', hrEmail: 'careers@zapbuild.co.in' }, excluded)
+      .excluded,
+    true
+  );
+  assert.equal(
+    checkCompanyExclusion({ company: 'Hiring Co', sourceUrl: 'https://zapbuild.com/careers' }, excluded)
+      .excluded,
+    true
+  );
+
+  // Explicit custom domain rule
+  assert.equal(
+    checkCompanyExclusion({ company: 'Secret Inc', hrEmail: 'talent@mail.secretlabs.io' }, excluded)
+      .excluded,
+    true
+  );
+
+  // Legitimate third-party companies MUST NOT be blocked
+  assert.equal(
+    checkCompanyExclusion(
+      {
+        company: 'Razorpay Technologies',
+        hrEmail: 'careers@razorpay.com',
+        applyUrl: 'https://razorpay.com/jobs/',
+      },
+      excluded
+    ).excluded,
+    false
+  );
+  assert.equal(
+    checkCompanyExclusion(
+      {
+        company: 'Zomato',
+        hrEmail: 'hiring@zomato.com',
+        applyUrl: 'https://www.zomato.com/careers',
+      },
+      excluded
+    ).excluded,
+    false
+  );
+});
+
 

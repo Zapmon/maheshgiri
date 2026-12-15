@@ -13,7 +13,7 @@ const localConfigModules = import.meta.glob<Partial<FirebaseAppletConfig>>(
 );
 const localFirebaseConfig = Object.values(localConfigModules)[0] ?? null;
 
-const firebaseConfig = resolveFirebaseConfig(
+let firebaseConfig = resolveFirebaseConfig(
   {
     VITE_FIREBASE_API_KEY: import.meta.env.VITE_FIREBASE_API_KEY,
     VITE_FIREBASE_AUTH_DOMAIN: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
@@ -27,19 +27,63 @@ const firebaseConfig = resolveFirebaseConfig(
   localFirebaseConfig
 );
 
-export const isFirebaseConfigured = isFirebaseConfigComplete(firebaseConfig);
+export let isFirebaseConfigured = isFirebaseConfigComplete(firebaseConfig);
 
-const app = isFirebaseConfigured ? initializeApp(firebaseConfig) : null;
+let app = isFirebaseConfigured ? initializeApp(firebaseConfig) : null;
 
-export const db: Firestore = app
+export let db: Firestore = app
   ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
   : (null as unknown as Firestore);
-export const auth: Auth = app ? getAuth(app) : (null as unknown as Auth);
+export let auth: Auth = app ? getAuth(app) : (null as unknown as Auth);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const FIREBASE_PROJECT_ID = firebaseConfig.projectId || 'not-configured';
-export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '';
+export let FIREBASE_PROJECT_ID = firebaseConfig.projectId || 'not-configured';
+export let FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '';
+
+/**
+ * On full-stack deployments (AI Studio Publish / Cloud Run), secrets are injected into
+ * server `process.env` at runtime rather than `vite build` time. When build-time config
+ * is absent, fetch the public Firebase web config once before mounting React.
+ */
+export async function hydrateFirebaseFromServer(): Promise<boolean> {
+  if (isFirebaseConfigured) {
+    return true;
+  }
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    return false;
+  }
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 3500);
+    const response = await fetch('/api/public-config', {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    window.clearTimeout(timer);
+    if (!response.ok) {
+      return false;
+    }
+    const payload = (await response.json()) as {
+      firebaseConfig?: Partial<FirebaseAppletConfig>;
+    };
+    const runtimeConfig = resolveFirebaseConfig({}, payload.firebaseConfig ?? null);
+    if (!isFirebaseConfigComplete(runtimeConfig)) {
+      return false;
+    }
+    firebaseConfig = runtimeConfig;
+    isFirebaseConfigured = true;
+    app = initializeApp(firebaseConfig);
+    db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    auth = getAuth(app);
+    FIREBASE_PROJECT_ID = firebaseConfig.projectId || 'not-configured';
+    FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId || '';
+    void testConnection();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const BOOTSTRAPPED_ADMIN_EMAILS = [
   'jasonbarody99@gmail.com',

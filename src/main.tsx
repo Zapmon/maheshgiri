@@ -1,5 +1,11 @@
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
+import { hydrateFirebaseFromServer } from './firebase';
 import App from './App.tsx';
 import './index.css';
 
-createRoot(document.getElementById('root')!).render(<App />);
+async function bootstrap() {
+  await hydrateFirebaseFromServer();
+  createRoot(document.getElementById('root')!).render(<App />);
+}
+
+void bootstrap();
