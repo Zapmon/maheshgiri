@@ -11,6 +11,7 @@ import {
   computeSkillOverlap,
   extractExcludedEmployerList,
   extractJsonFromModelText,
+  isFlutterOnlyRole,
   isValidEmailAddress,
   parseImportedJobAutomationStore,
   resolveSafePublicPortfolioUrl,
@@ -230,5 +231,28 @@ test('checkCompanyExclusion blocks current and previous employers across names, 
     false
   );
 });
+
+test('isFlutterOnlyRole filters Flutter-only and Flutter-heavy roles while keeping Native iOS roles', () => {
+  assert.equal(isFlutterOnlyRole({ roleTitle: 'Senior Flutter Developer' }), true);
+  assert.equal(isFlutterOnlyRole({ roleTitle: 'Flutter & Dart Mobile Engineer' }), true);
+  assert.equal(isFlutterOnlyRole({ roleTitle: 'React Native Developer' }), true);
+  assert.equal(
+    isFlutterOnlyRole({
+      roleTitle: 'iOS & Flutter Developer',
+      summary: 'Requires 4+ years experience in Flutter and Dart production apps.',
+    }),
+    true
+  );
+  assert.equal(isFlutterOnlyRole({ roleTitle: 'Senior iOS Developer' }), false);
+  assert.equal(isFlutterOnlyRole({ roleTitle: 'Lead Swift / SwiftUI Engineer' }), false);
+  assert.equal(
+    isFlutterOnlyRole({
+      roleTitle: 'Senior iOS Engineer (SwiftUI, UIKit, Core Bluetooth)',
+      summary: '6+ years building native iOS apps with Swift Concurrency.',
+    }),
+    false
+  );
+});
+
 
 

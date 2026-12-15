@@ -858,9 +858,9 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         applyUrl: manualApplyUrl.trim(),
         sourceName: 'Manual Lead',
         summary: manualSummary.trim(),
-        matchedSkills: ['Swift', 'SwiftUI', 'UIKit', 'Flutter'],
+        matchedSkills: ['Swift', 'SwiftUI', 'UIKit', 'Swift Concurrency'],
         whyGoodFit: manualSummary.trim()
-          ? `Direct alignment with ${manualCompany.trim()}'s mobile engineering goals.`
+          ? `Direct alignment with ${manualCompany.trim()}'s native iOS engineering goals.`
           : '',
         isManual: true,
       },
@@ -1035,12 +1035,13 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               id="job-automation-heading"
               className="mt-1.5 font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-950 dark:text-slate-50 text-balance"
             >
-              Find matching iOS &amp; Flutter roles and send tailored HR applications
+              Find matching Native iOS roles and send tailored HR applications
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-              Searches live openings matched to {content.profile.name}&rsquo;s 6+ years of Swift,
-              SwiftUI, UIKit, Flutter, and App Store experience, then drafts concise, executive HR
-              outreach emails ready for review and dispatch with your Resume PDF.
+              Searches live Native iOS openings matched to {content.profile.name}&rsquo;s 6+ years of
+              Swift, SwiftUI, UIKit, Core Bluetooth (BLE), IoT, and App Store experience (excluding
+              Flutter-only roles), then drafts concise HR emails ready for review and dispatch with
+              your Resume PDF.
             </p>
           </div>
 
@@ -1187,7 +1188,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                 }))
               }
               className={`${ADMIN_INPUT_CLASS} mt-1.5`}
-              placeholder="Swift, SwiftUI, UIKit, Flutter, Core Bluetooth, IoT, CallKit"
+              placeholder="Swift, SwiftUI, UIKit, Swift Concurrency, Core Bluetooth (BLE), IoT, CallKit"
             />
           </div>
 
@@ -1314,9 +1315,10 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               Daily AI Job Scheduler &amp; Auto-Send Guardrails
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              Automatically finds matching iOS &amp; Flutter openings, drafts tailored emails, and
-              dispatches verified HR outreach with your Resume PDF—while strictly blocking your
-              current and previous employers across company names, email domains, and career links.
+              Automatically finds matching Native iOS (Swift / SwiftUI / UIKit) openings, skips
+              Flutter-only posts, drafts tailored emails, and dispatches verified HR outreach with
+              your Resume PDF—while strictly blocking your current and previous employers across
+              company names, email domains, and career links.
             </p>
           </div>
 

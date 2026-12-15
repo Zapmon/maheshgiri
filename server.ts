@@ -8,10 +8,13 @@ import { GoogleGenAI } from '@google/genai';
 import nodemailer from 'nodemailer';
 import {
   DEFAULT_EXCLUDED_EMPLOYERS,
+  DEFAULT_IOS_KEYWORDS,
+  DEFAULT_IOS_TARGET_ROLES,
   PUBLIC_PORTFOLIO_URL,
   checkCompanyExclusion,
   extractExcludedEmployerList,
   extractJsonFromModelText,
+  isFlutterOnlyRole,
   isValidEmailAddress,
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
@@ -468,22 +471,23 @@ async function runGeminiJobDiscovery(
       : '';
 
   const prompt = [
-    `Search the live web for ${params.maxResults} real, current hiring opportunities for a Senior iOS & Flutter Developer matching this candidate profile:`,
+    `Search the live web for ${params.maxResults} real, current hiring opportunities for a Senior Native iOS Developer matching this candidate profile:`,
     `- Candidate: ${params.candidateName} (${params.candidateRole})`,
     `- Experience: ${params.experienceSummary}`,
-    `- Core Skills: ${params.topSkills}`,
-    params.shippedApps ? `- Live App Store Apps: ${params.shippedApps}` : '',
+    `- Core Native iOS Skills: ${params.topSkills}`,
+    params.shippedApps ? `- Live Apple App Store Apps: ${params.shippedApps}` : '',
     `- Target Roles: ${params.targetRoles}`,
     `- Preferred Locations: ${params.locations}`,
     params.workMode !== 'all' ? `- Work Mode Preference: ${params.workMode}` : '',
     excludedLine,
     '',
     'Requirements:',
-    '1. Use Google Search to find real companies actively hiring for iOS / Swift / Flutter / Mobile Engineer roles in those regions or remote.',
-    '2. NEVER return any job from the excluded current/previous employers listed above.',
-    '3. For each opening, include the real official careers/job posting URL (`applyUrl`).',
-    '4. If the company publicly lists a real recruiting/careers/HR email address (e.g., careers@..., hr@..., talent@..., jobs@...) on their website or job listing, include it in `hrEmail`. NEVER fabricate or guess an email if none is publicly verifiable—leave `hrEmail` as an empty string "" when not publicly listed.',
-    '5. Return ONLY valid JSON matching this exact shape (no prose before or after):',
+    '1. Use Google Search to find real companies actively hiring for Native iOS / Swift / SwiftUI / UIKit / Lead iOS Engineer roles in those regions or remote.',
+    '2. STRICT ROLE FOCUS: Do NOT return Flutter-only, Dart-only, React Native, or Android-only job openings. Focus strictly on Native iOS engineering roles (Swift, SwiftUI, UIKit).',
+    '3. NEVER return any job from the excluded current/previous employers listed above.',
+    '4. For each opening, include the real official careers/job posting URL (`applyUrl`).',
+    '5. If the company publicly lists a real recruiting/careers/HR email address (e.g., careers@..., hr@..., talent@..., jobs@...) on their website or job listing, include it in `hrEmail`. NEVER fabricate or guess an email if none is publicly verifiable—leave `hrEmail` as an empty string "" when not publicly listed.',
+    '6. Return ONLY valid JSON matching this exact shape (no prose before or after):',
     '{"jobs":[{"company":"","roleTitle":"","location":"","workMode":"Remote|Hybrid|Onsite","summary":"2 concise sentences describing the role and team","matchedSkills":["Swift","SwiftUI"],"whyGoodFit":"1 concise sentence explaining why Mahesh fits this specific company","hrEmail":"","hrContactName":"","applyUrl":"https://...","sourceName":"LinkedIn|Wellfound|Company Careers|Indeed|Naukri","salaryRange":""}]}',
   ]
     .filter(Boolean)
@@ -492,7 +496,7 @@ async function runGeminiJobDiscovery(
   const interaction = await ai.interactions.create({
     model: 'gemini-4-hydrogen',
     system_instruction:
-      'You are a precise technical job search assistant. Always use Google Search to find real current openings, strictly omit any excluded employers, and return strictly valid JSON with no markdown or commentary.',
+      'You are a precise Native iOS technical job search assistant. Always use Google Search to find real current Native iOS (Swift/SwiftUI/UIKit) openings, strictly omit Flutter-only roles and excluded employers, and return strictly valid JSON with no markdown or commentary.',
     input: prompt,
     tools: [{ type: 'google_search' }],
     store: false,
@@ -609,6 +613,9 @@ async function runGeminiJobDiscovery(
   const excludedMatches: Array<{ company: string; matchedRule: string; reason: string }> = [];
 
   for (const job of normalizedJobs) {
+    if (isFlutterOnlyRole(job)) {
+      continue;
+    }
     const exclusion = checkCompanyExclusion(job, params.excludedEmployers);
     if (exclusion.excluded) {
       excludedMatches.push({
@@ -657,12 +664,12 @@ async function generateTailoredEmailDraft(
   const tone = params.tone || 'concise-executive';
 
   const systemInstruction = [
-    'You are an executive technical recruiter and career strategist writing on behalf of a Senior iOS & Flutter Developer.',
+    'You are an executive technical recruiter and career strategist writing on behalf of a Senior Native iOS Developer (6+ years Swift, SwiftUI, UIKit).',
     'Write crisp, deeply authentic, human-sounding job application emails to HRs and Engineering Managers.',
     'Rules:',
     '- Zero clichés ("I am writing to express my utmost enthusiasm", "synergy", "passionate rockstar").',
     '- Keep the email under 180–220 words so busy HRs read every word in 20 seconds.',
-    '- Lead immediately with role fit, years of experience, and concrete shipped proof (live App Store apps + 25% cold-start optimization).',
+    '- Lead immediately with Native iOS role fit, 6+ years of Swift/SwiftUI/UIKit depth, and concrete shipped proof (7 live App Store apps + 25% cold-start optimization). Do NOT position Flutter as a primary skill unless the job explicitly requires it.',
     '- Include 3 sharp, scannable bullet points tailored specifically to the target company and role.',
     '- End with a polite, confident call-to-action, notice period/availability, portfolio link, LinkedIn, and email signature.',
     '- Do not invent experience or metrics that are not in the candidate profile.',
@@ -682,7 +689,7 @@ async function generateTailoredEmailDraft(
     '',
     'Candidate Profile:',
     `- Name: ${candidate.name || 'Mahesh Giri'}`,
-    `- Headline Role: ${candidate.role || 'Senior iOS & Flutter Developer'}`,
+    `- Headline Role: Senior iOS Developer`,
     `- Location: ${candidate.location || 'Mohali, Punjab, India'}`,
     `- Availability / Notice Period: ${candidate.noticePeriod || 'Immediate / Negotiable'}`,
     `- Email: ${candidate.email || 'maheshgiri700@gmail.com'}`,
@@ -690,7 +697,7 @@ async function generateTailoredEmailDraft(
     `- LinkedIn: ${candidate.linkedinUrl || 'https://www.linkedin.com/in/mahesh-g-181a802a0'}`,
     `- Shipped Live App Store Apps: ${(candidate.shippedApps || []).join(', ')}`,
     `- Experience Highlights: ${(candidate.experienceHighlights || []).join(' | ')}`,
-    `- Key Skills: ${(candidate.skills || []).slice(0, 25).join(', ')}`,
+    `- Key Native iOS Skills: ${(candidate.skills || []).filter((s) => !/flutter|dart|getx/i.test(s)).slice(0, 25).join(', ')}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -749,16 +756,16 @@ function buildFallbackScheduledEmail(
   const skillsLine =
     job.matchedSkills.length > 0
       ? job.matchedSkills.slice(0, 5).join(', ')
-      : 'Swift, SwiftUI, UIKit, Flutter, Core Bluetooth (BLE), and IoT';
+      : 'Swift, SwiftUI, UIKit, Swift Concurrency, Core Bluetooth (BLE), and IoT';
   return {
     subject: sanitizeEmailHeader(
-      `Application for ${job.roleTitle} — Mahesh Giri (Senior iOS & Flutter Developer)`,
+      `Application for ${job.roleTitle} — Mahesh Giri (Senior iOS Developer)`,
       180
     ),
     body: [
       greeting,
       '',
-      `I am writing to apply for the ${job.roleTitle} role at ${job.company}. I bring 6+ years of production native iOS (Swift, SwiftUI, UIKit) and cross-platform Flutter engineering experience with 7 live applications on the Apple App Store.`,
+      `I am writing to apply for the ${job.roleTitle} role at ${job.company}. I bring 6+ years of production native iOS engineering experience (Swift, SwiftUI, UIKit) with 7 live applications shipped on the Apple App Store.`,
       '',
       'Key highlights:',
       '• Delivered 25% faster cold-start load times via Swift Concurrency, Instruments profiling, and ARC memory optimization.',
@@ -766,11 +773,11 @@ function buildFallbackScheduledEmail(
       `• Core stack alignment: ${skillsLine}.`,
       `• Availability: ${noticePeriod} · Location: Mohali, Punjab, India.`,
       '',
-      'I have attached my updated resume (PDF) for your review and would welcome the chance to discuss how I can contribute to your mobile team.',
+      'I have attached my updated resume (PDF) for your review and would welcome the chance to discuss how I can contribute to your iOS engineering team.',
       '',
       'Best regards,',
       'Mahesh Giri',
-      'Senior iOS & Flutter Developer',
+      'Senior iOS Developer',
       `Portfolio: ${portfolioUrl} | LinkedIn: https://www.linkedin.com/in/mahesh-g-181a802a0`,
       'maheshgiri700@gmail.com',
     ].join('\n'),
@@ -876,12 +883,17 @@ async function createApp() {
         excludedCompanies?: string[];
       };
 
-      const targetRoles = String(body.targetRoles || 'Senior iOS Developer, iOS & Flutter Developer').slice(0, 300);
+      const targetRoles = String(body.targetRoles || DEFAULT_IOS_TARGET_ROLES).slice(0, 300);
       const locations = String(body.locations || 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India').slice(0, 300);
       const workMode = String(body.workMode || 'all').slice(0, 40);
-      const keywords = String(body.keywords || 'Swift, SwiftUI, UIKit, Flutter, BLE, IoT').slice(0, 400);
+      const keywords = String(body.keywords || DEFAULT_IOS_KEYWORDS).slice(0, 400);
       const maxResults = Math.min(Math.max(Number(body.maxResults) || 6, 3), 10);
-      const topSkills = Array.isArray(body.topSkills) ? body.topSkills.slice(0, 25).join(', ') : keywords;
+      const topSkills = Array.isArray(body.topSkills)
+        ? body.topSkills
+            .filter((s) => !/flutter|dart|getx/i.test(String(s)))
+            .slice(0, 25)
+            .join(', ')
+        : keywords;
       const shippedApps = Array.isArray(body.shippedApps) ? body.shippedApps.slice(0, 8).join(', ') : '';
       const excludedEmployers = await resolveAllExcludedEmployers(
         Array.isArray(body.excludedCompanies) ? body.excludedCompanies : []
@@ -894,10 +906,10 @@ async function createApp() {
         keywords,
         maxResults,
         candidateName: body.candidateName || 'Mahesh Giri',
-        candidateRole: body.candidateRole || 'Senior iOS & Flutter Developer',
+        candidateRole: 'Senior iOS Developer',
         experienceSummary:
           body.experienceSummary ||
-          '6+ years native iOS (Swift, SwiftUI, UIKit) + Flutter/GetX, Core Bluetooth (BLE), IoT/Alexa, CallKit VoIP, 25% cold-start improvement',
+          '6+ years native iOS (Swift, SwiftUI, UIKit, Swift Concurrency, Combine, Core Data), Core Bluetooth (BLE), IoT/Alexa, CallKit/PushKit VoIP, 25% cold-start improvement',
         topSkills,
         shippedApps,
         excludedEmployers,
@@ -1147,16 +1159,12 @@ async function createApp() {
         resumeFileName?: string;
       };
 
-      const targetRoles = String(
-        body.targetRoles || 'Senior iOS Developer, Lead iOS Engineer, iOS & Flutter Developer'
-      ).slice(0, 300);
+      const targetRoles = String(body.targetRoles || DEFAULT_IOS_TARGET_ROLES).slice(0, 300);
       const locations = String(
         body.locations || 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India'
       ).slice(0, 300);
       const workMode = String(body.workMode || 'all').slice(0, 40);
-      const keywords = String(
-        body.keywords || 'Swift, SwiftUI, UIKit, Flutter, Core Bluetooth, IoT, CallKit, Mobile Architecture'
-      ).slice(0, 400);
+      const keywords = String(body.keywords || DEFAULT_IOS_KEYWORDS).slice(0, 400);
       const emailTone = String(body.emailTone || 'concise-executive').slice(0, 40);
       const noticePeriod = String(body.noticePeriod || 'Immediate / Negotiable').slice(0, 80);
       const portfolioUrl = resolveSafePublicPortfolioUrl(body.portfolioUrl || PUBLIC_PORTFOLIO_URL);
@@ -1167,7 +1175,7 @@ async function createApp() {
       const sendSummaryEmail = body.sendSummaryEmail !== false && !dryRun;
 
       const candidateName = String(body.candidateName || 'Mahesh Giri').slice(0, 100);
-      const candidateRole = String(body.candidateRole || 'Senior iOS & Flutter Developer').slice(0, 140);
+      const candidateRole = 'Senior iOS Developer';
       const candidateLocation = String(body.candidateLocation || 'Mohali, Punjab, India').slice(0, 120);
       const candidateEmail = isValidEmailAddress(String(body.candidateEmail || ''))
         ? String(body.candidateEmail).trim()
@@ -1188,7 +1196,7 @@ async function createApp() {
           ];
       const topSkills =
         Array.isArray(body.topSkills) && body.topSkills.length > 0
-          ? body.topSkills.slice(0, 25)
+          ? body.topSkills.filter((s) => !/flutter|dart|getx/i.test(String(s))).slice(0, 25)
           : keywords.split(',').map((k) => k.trim()).filter(Boolean);
 
       // Merge baseline current/previous employers + live Firestore Experience + env + request list
@@ -1219,7 +1227,7 @@ async function createApp() {
         candidateRole,
         experienceSummary:
           body.experienceSummary ||
-          '6+ years native iOS (Swift, SwiftUI, UIKit) + Flutter/GetX, Core Bluetooth (BLE), IoT/Alexa, CallKit VoIP, 25% cold-start improvement',
+          '6+ years native iOS (Swift, SwiftUI, UIKit, Swift Concurrency, Combine, Core Data), Core Bluetooth (BLE), IoT/Alexa, CallKit/PushKit VoIP, 25% cold-start improvement',
         topSkills: topSkills.join(', '),
         shippedApps: shippedApps.join(', '),
         excludedEmployers,

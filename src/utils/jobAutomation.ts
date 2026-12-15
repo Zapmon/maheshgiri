@@ -311,6 +311,34 @@ export function checkCompanyExclusion(
   return { excluded: false, matchedRule: null, reason: null };
 }
 
+export function isFlutterOnlyRole(candidate: {
+  roleTitle?: string;
+  summary?: string;
+}): boolean {
+  const title = (candidate.roleTitle || '').trim().toLowerCase();
+  if (!title) return false;
+  const mentionsFlutter = /\b(flutter|dart)\b/i.test(title);
+  const mentionsIos = /\b(ios|swift|swiftui|uikit|apple)\b/i.test(title);
+  if (mentionsFlutter && !mentionsIos) {
+    return true;
+  }
+  const summary = (candidate.summary || '').toLowerCase();
+  if (
+    /\b(react native|android developer|kotlin developer)\b/i.test(title) &&
+    !mentionsIos
+  ) {
+    return true;
+  }
+  if (
+    mentionsFlutter &&
+    mentionsIos &&
+    /\b(3\+|4\+|5\+)\s*years?\s*(of\s*)?(experience\s*(in|with)\s*)?flutter\b/i.test(summary)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export const JOB_AUTOMATION_STORAGE_KEY = 'mahesh_portfolio_job_automation_v1';
 
 const SIMPLE_EMAIL_REGEX = /^[^\s@<>,"'\\;:]{1,64}@[^\s@<>,"'\\;:]{1,253}\.[^\s@<>,"'\\;:]{2,63}$/;
@@ -370,16 +398,26 @@ export function resolveSafePublicPortfolioUrl(rawUrl?: string): string {
   }
 }
 
+const LEGACY_DEFAULT_TARGET_ROLES =
+  'Senior iOS Developer, Lead iOS Engineer, iOS & Flutter Developer';
+const LEGACY_DEFAULT_KEYWORDS =
+  'Swift, SwiftUI, UIKit, Flutter, Core Bluetooth, IoT, CallKit, Mobile Architecture';
+
+export const DEFAULT_IOS_TARGET_ROLES =
+  'Senior iOS Developer, Lead iOS Engineer, Staff iOS Developer, Swift / SwiftUI Engineer';
+export const DEFAULT_IOS_KEYWORDS =
+  'Swift, SwiftUI, UIKit, Swift Concurrency, Combine, Core Bluetooth (BLE), IoT, CallKit, PushKit, Core Data, MVVM, Fastlane';
+
 export function getDefaultJobSearchPreferences(): JobSearchPreferences {
   const browserUrl =
     typeof window !== 'undefined' && window.location?.origin
       ? `${window.location.origin}${window.location.pathname}`
       : PUBLIC_PORTFOLIO_URL;
   return {
-    targetRoles: 'Senior iOS Developer, Lead iOS Engineer, iOS & Flutter Developer',
+    targetRoles: DEFAULT_IOS_TARGET_ROLES,
     locations: 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India',
     workMode: 'all',
-    keywords: 'Swift, SwiftUI, UIKit, Flutter, Core Bluetooth, IoT, CallKit, Mobile Architecture',
+    keywords: DEFAULT_IOS_KEYWORDS,
     emailTone: 'concise-executive',
     portfolioUrl: resolveSafePublicPortfolioUrl(browserUrl),
     resumePublicUrl: '',
@@ -479,7 +517,7 @@ export function buildDeterministicProfessionalEmail(
   const topSkills =
     job.matchedSkills.length > 0
       ? job.matchedSkills.slice(0, 5).join(', ')
-      : 'Swift, SwiftUI, UIKit, Flutter, and Core Bluetooth (BLE)';
+      : 'Swift, SwiftUI, UIKit, Swift Concurrency, and Core Bluetooth (BLE)';
 
   const featuredApps = liveApps
     .slice(0, 3)
@@ -489,19 +527,19 @@ export function buildDeterministicProfessionalEmail(
   const currentExp = experience[0];
   const experienceHighlight = currentExp
     ? `At ${currentExp.company} (${currentExp.role}): ${currentExp.highlight}`
-    : 'I bring 6+ years of production native iOS (Swift, SwiftUI, UIKit) and cross-platform Flutter engineering experience.';
+    : 'I bring 6+ years of production native iOS (Swift, SwiftUI, UIKit) engineering experience.';
 
   const subject =
     prefs.emailTone === 'startup-direct'
-      ? `${job.roleTitle} Application — ${profile.name} (6+ Yrs iOS & Flutter)`
-      : `Application for ${job.roleTitle} — ${profile.name} (${profile.role})`;
+      ? `${job.roleTitle} Application — ${profile.name} (6+ Yrs Native iOS)`
+      : `Application for ${job.roleTitle} — ${profile.name} (Senior iOS Developer)`;
 
   const opener =
     prefs.emailTone === 'technical-depth'
-      ? `I am writing to express strong interest in the ${job.roleTitle} role at ${job.company}. Over the past 6+ years, I have architected and shipped ${liveApps.length} live Apple App Store applications across native Swift/SwiftUI/UIKit, Flutter, Core Bluetooth (BLE), CallKit/PushKit VoIP, and IoT ecosystems.`
+      ? `I am writing to express strong interest in the ${job.roleTitle} role at ${job.company}. Over the past 6+ years, I have architected and shipped ${liveApps.length} live Apple App Store applications across native Swift, SwiftUI, UIKit, Swift Concurrency, Core Bluetooth (BLE), CallKit/PushKit VoIP, and IoT ecosystems.`
       : prefs.emailTone === 'startup-direct'
-        ? `I came across the ${job.roleTitle} opening at ${job.company} and would love to contribute to your mobile engineering roadmap. I specialize in shipping high-reliability iOS and Flutter apps end-to-end—from architecture and SDK integrations to App Store releases.`
-        : `I hope you are doing well. I am writing to apply for the ${job.roleTitle} position at ${job.company}. With 6+ years of hands-on experience building production iOS and Flutter applications, my background aligns closely with your team's technical stack.`;
+        ? `I came across the ${job.roleTitle} opening at ${job.company} and would love to contribute to your iOS engineering roadmap. I specialize in shipping high-reliability native iOS apps end-to-end—from Swift/SwiftUI architecture and SDK integrations to App Store releases.`
+        : `I hope you are doing well. I am writing to apply for the ${job.roleTitle} position at ${job.company}. With 6+ years of hands-on experience building production native iOS applications in Swift, SwiftUI, and UIKit, my background aligns closely with your team's engineering stack.`;
 
   const fitLine = job.whyGoodFit.trim()
     ? `Why this role stands out: ${job.whyGoodFit.trim()}`
@@ -659,6 +697,12 @@ export function parseImportedJobAutomationStore(
       ...defaults.preferences,
       ...(parsed.preferences ?? {}),
     };
+    if (mergedPrefs.targetRoles.trim() === LEGACY_DEFAULT_TARGET_ROLES) {
+      mergedPrefs.targetRoles = DEFAULT_IOS_TARGET_ROLES;
+    }
+    if (mergedPrefs.keywords.trim() === LEGACY_DEFAULT_KEYWORDS) {
+      mergedPrefs.keywords = DEFAULT_IOS_KEYWORDS;
+    }
     mergedPrefs.portfolioUrl = resolveSafePublicPortfolioUrl(mergedPrefs.portfolioUrl);
     mergedPrefs.maxAutoSendsPerRun = Math.min(
       Math.max(Number(mergedPrefs.maxAutoSendsPerRun) || 5, 1),
