@@ -10,16 +10,20 @@ import {
   DEFAULT_EXCLUDED_EMPLOYERS,
   DEFAULT_IOS_KEYWORDS,
   DEFAULT_IOS_TARGET_ROLES,
+  GEMINI_QUOTA_FALLBACK_NOTICE,
   PUBLIC_PORTFOLIO_URL,
   checkCompanyExclusion,
   extractExcludedEmployerList,
   extractJsonFromModelText,
   isFlutterOnlyRole,
+  isGeminiQuotaError,
   isValidEmailAddress,
+  normalizeHimalayasJobItems,
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
   sanitizeHttpUrl,
   type JobSourceCitation,
+  type RawHimalayasJobItem,
   type SchedulerRunSummary,
 } from './src/utils/jobAutomation.ts';
 
@@ -445,8 +449,114 @@ interface DiscoveredJobPayload {
   salaryRange: string;
 }
 
-async function runGeminiJobDiscovery(
+const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
+const GEMINI_LITE_MODEL = 'gemini-3.5-flash-lite';
+
+const LIVE_HIMALAYAS_IOS_FEED_URLS = [
+  'https://himalayas.app/jobs/api/search?q=iOS+India&limit=20',
+  'https://himalayas.app/jobs/api/search?q=Senior+iOS+Developer&worldwide=true&limit=20',
+  'https://himalayas.app/jobs/api/search?q=SwiftUI&worldwide=true&limit=20',
+] as const;
+
+async function fetchLiveHimalayasIosJobs(params: {
+  excludedEmployers: string[];
+  maxResults: number;
+}): Promise<{
+  jobs: DiscoveredJobPayload[];
+  sources: JobSourceCitation[];
+  excludedMatches: Array<{ company: string; matchedRule: string; reason: string }>;
+}> {
+  const responses = await Promise.allSettled(
+    LIVE_HIMALAYAS_IOS_FEED_URLS.map(async (feedUrl) => {
+      const response = await fetch(feedUrl, {
+        signal: AbortSignal.timeout(6500),
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'PortfolioJobDiscovery/1.0',
+        },
+      });
+      if (!response.ok) {
+        throw new Error(`Feed returned HTTP ${response.status}`);
+      }
+      const data = (await response.json()) as { jobs?: RawHimalayasJobItem[] };
+      return Array.isArray(data.jobs) ? data.jobs : [];
+    })
+  );
+
+  const combinedRaw: RawHimalayasJobItem[] = [];
+  for (const settled of responses) {
+    if (settled.status === 'fulfilled') {
+      combinedRaw.push(...settled.value);
+    }
+  }
+
+  const { jobs, excludedMatches } = normalizeHimalayasJobItems(
+    combinedRaw,
+    params.excludedEmployers,
+    params.maxResults
+  );
+
+  const sources: JobSourceCitation[] = jobs
+    .filter((job) => Boolean(job.sourceUrl))
+    .slice(0, 8)
+    .map((job) => ({
+      url: job.sourceUrl,
+      title: `${job.company} — ${job.roleTitle}`,
+    }));
+
+  return { jobs, sources, excludedMatches };
+}
+
+async function createInteractionWithQuotaFallback(
   ai: GoogleGenAI,
+  request: {
+    system_instruction?: string;
+    input: string;
+    tools?: Array<{ type: 'google_search' }>;
+    response_format?: {
+      type: 'text';
+      mime_type: 'application/json';
+      schema?: Record<string, unknown>;
+    };
+    preferLite?: boolean;
+  }
+) {
+  const modelsToTry = request.preferLite
+    ? [GEMINI_LITE_MODEL, GEMINI_PRIMARY_MODEL]
+    : [GEMINI_PRIMARY_MODEL, GEMINI_LITE_MODEL];
+
+  let lastError: unknown = null;
+  for (let i = 0; i < modelsToTry.length; i++) {
+    const model = modelsToTry[i];
+    try {
+      const interaction = await ai.interactions.create({
+        model,
+        system_instruction: request.system_instruction,
+        input: request.input,
+        tools: request.tools,
+        response_format: request.response_format,
+        generation_config: model === GEMINI_PRIMARY_MODEL ? { thinking_level: 'low' } : undefined,
+        store: false,
+      });
+      return { interaction, modelUsed: model };
+    } catch (error) {
+      lastError = error;
+      const shouldFallback =
+        i < modelsToTry.length - 1 &&
+        (isGeminiQuotaError(error) ||
+          (error instanceof Error && /\b(404|503)\b|overloaded|unavailable/i.test(error.message)));
+      if (!shouldFallback) {
+        throw error;
+      }
+      console.warn(`Gemini model ${model} hit quota/availability limit; retrying with ${modelsToTry[i + 1]}...`);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Gemini request failed.');
+}
+
+async function runGeminiJobDiscovery(
+  ai: GoogleGenAI | null,
   params: {
     targetRoles: string;
     locations: string;
@@ -464,7 +574,22 @@ async function runGeminiJobDiscovery(
   jobs: DiscoveredJobPayload[];
   sources: JobSourceCitation[];
   excludedMatches: Array<{ company: string; matchedRule: string; reason: string }>;
+  discoverySource: 'gemini-search' | 'live-job-feeds';
+  notice?: string;
 }> {
+  if (!ai) {
+    const fallback = await fetchLiveHimalayasIosJobs({
+      excludedEmployers: params.excludedEmployers,
+      maxResults: params.maxResults,
+    });
+    return {
+      ...fallback,
+      discoverySource: 'live-job-feeds',
+      notice:
+        'GEMINI_API_KEY is not configured — fetched live Native iOS openings from public Himalayas job feeds instead.',
+    };
+  }
+
   const excludedLine =
     params.excludedEmployers.length > 0
       ? `- STRICTLY EXCLUDE Current & Previous Employers (NEVER include these companies or their subsidiaries): ${params.excludedEmployers.join(', ')}`
@@ -493,14 +618,32 @@ async function runGeminiJobDiscovery(
     .filter(Boolean)
     .join('\n');
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
-    system_instruction:
-      'You are a precise Native iOS technical job search assistant. Always use Google Search to find real current Native iOS (Swift/SwiftUI/UIKit) openings, strictly omit Flutter-only roles and excluded employers, and return strictly valid JSON with no markdown or commentary.',
-    input: prompt,
-    tools: [{ type: 'google_search' }],
-    store: false,
-  });
+  let interaction;
+  try {
+    const result = await createInteractionWithQuotaFallback(ai, {
+      system_instruction:
+        'You are a precise Native iOS technical job search assistant. Always use Google Search to find real current Native iOS (Swift/SwiftUI/UIKit) openings, strictly omit Flutter-only roles and excluded employers, and return strictly valid JSON with no markdown or commentary.',
+      input: prompt,
+      tools: [{ type: 'google_search' }],
+    });
+    interaction = result.interaction;
+  } catch (error) {
+    if (isGeminiQuotaError(error)) {
+      console.warn('Gemini Search hit 429 quota limit; switching to live Himalayas public iOS job feeds.');
+      const fallback = await fetchLiveHimalayasIosJobs({
+        excludedEmployers: params.excludedEmployers,
+        maxResults: params.maxResults,
+      });
+      if (fallback.jobs.length > 0) {
+        return {
+          ...fallback,
+          discoverySource: 'live-job-feeds',
+          notice: GEMINI_QUOTA_FALLBACK_NOTICE,
+        };
+      }
+    }
+    throw error;
+  }
 
   const rawText = interaction.output_text || '';
   const sources: JobSourceCitation[] = [];
@@ -529,50 +672,65 @@ async function runGeminiJobDiscovery(
       jobs?: Array<Record<string, unknown>>;
     };
   } catch {
-    const structuredPass = await ai.interactions.create({
-      model: 'gemini-4-hydrogen',
-      system_instruction:
-        'Extract only the real job opportunities already mentioned in the provided search notes into JSON. Never invent emails or URLs not present in the notes.',
-      input: `Search Notes:\n${rawText.slice(0, 12_000)}\n\nVerified URLs:\n${sources
-        .map((s) => `${s.title || 'Source'}: ${s.url}`)
-        .join('\n')}`,
-      generation_config: { thinking_level: 'low' },
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            jobs: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  company: { type: 'string' },
-                  roleTitle: { type: 'string' },
-                  location: { type: 'string' },
-                  workMode: { type: 'string' },
-                  summary: { type: 'string' },
-                  matchedSkills: { type: 'array', items: { type: 'string' } },
-                  whyGoodFit: { type: 'string' },
-                  hrEmail: { type: 'string' },
-                  hrContactName: { type: 'string' },
-                  applyUrl: { type: 'string' },
-                  sourceName: { type: 'string' },
-                  salaryRange: { type: 'string' },
+    try {
+      const { interaction: structuredPass } = await createInteractionWithQuotaFallback(ai, {
+        preferLite: true,
+        system_instruction:
+          'Extract only the real job opportunities already mentioned in the provided search notes into JSON. Never invent emails or URLs not present in the notes.',
+        input: `Search Notes:\n${rawText.slice(0, 12_000)}\n\nVerified URLs:\n${sources
+          .map((s) => `${s.title || 'Source'}: ${s.url}`)
+          .join('\n')}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              jobs: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    company: { type: 'string' },
+                    roleTitle: { type: 'string' },
+                    location: { type: 'string' },
+                    workMode: { type: 'string' },
+                    summary: { type: 'string' },
+                    matchedSkills: { type: 'array', items: { type: 'string' } },
+                    whyGoodFit: { type: 'string' },
+                    hrEmail: { type: 'string' },
+                    hrContactName: { type: 'string' },
+                    applyUrl: { type: 'string' },
+                    sourceName: { type: 'string' },
+                    salaryRange: { type: 'string' },
+                  },
+                  required: ['company', 'roleTitle'],
                 },
-                required: ['company', 'roleTitle'],
               },
             },
+            required: ['jobs'],
           },
-          required: ['jobs'],
         },
-      },
-    });
-    parsed = extractJsonFromModelText(structuredPass.output_text || '{"jobs":[]}') as {
-      jobs?: Array<Record<string, unknown>>;
-    };
+      });
+      parsed = extractJsonFromModelText(structuredPass.output_text || '{"jobs":[]}') as {
+        jobs?: Array<Record<string, unknown>>;
+      };
+    } catch (structErr) {
+      if (isGeminiQuotaError(structErr)) {
+        const fallback = await fetchLiveHimalayasIosJobs({
+          excludedEmployers: params.excludedEmployers,
+          maxResults: params.maxResults,
+        });
+        if (fallback.jobs.length > 0) {
+          return {
+            ...fallback,
+            discoverySource: 'live-job-feeds',
+            notice: GEMINI_QUOTA_FALLBACK_NOTICE,
+          };
+        }
+      }
+      throw structErr;
+    }
   }
 
   const rawJobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
@@ -628,7 +786,7 @@ async function runGeminiJobDiscovery(
     safeJobs.push(job);
   }
 
-  return { jobs: safeJobs, sources, excludedMatches };
+  return { jobs: safeJobs, sources, excludedMatches, discoverySource: 'gemini-search' };
 }
 
 async function generateTailoredEmailDraft(
@@ -658,6 +816,7 @@ async function generateTailoredEmailDraft(
     tone?: string;
     customNote?: string;
     attachResumePdf?: boolean;
+    preferLite?: boolean;
   }
 ): Promise<{ subject: string; body: string }> {
   const { job, candidate } = params;
@@ -702,11 +861,10 @@ async function generateTailoredEmailDraft(
     .filter(Boolean)
     .join('\n');
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-4-hydrogen',
+  const { interaction } = await createInteractionWithQuotaFallback(ai, {
+    preferLite: params.preferLite,
     system_instruction: systemInstruction,
     input: prompt,
-    store: false,
     response_format: {
       type: 'text',
       mime_type: 'application/json',
@@ -860,13 +1018,6 @@ async function createApp() {
 
   app.post('/api/jobs/discover', requireAdminAuth, async (req, res) => {
     const ai = createGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error:
-          'GEMINI_API_KEY is not configured in server secrets. Add it in Settings -> Secrets to enable live AI job discovery.',
-      });
-      return;
-    }
 
     try {
       const body = (req.body ?? {}) as {
@@ -899,7 +1050,7 @@ async function createApp() {
         Array.isArray(body.excludedCompanies) ? body.excludedCompanies : []
       );
 
-      const { jobs, sources, excludedMatches } = await runGeminiJobDiscovery(ai, {
+      const { jobs, sources, excludedMatches, discoverySource, notice } = await runGeminiJobDiscovery(ai, {
         targetRoles,
         locations,
         workMode,
@@ -920,12 +1071,18 @@ async function createApp() {
         sources,
         excludedCount: excludedMatches.length,
         excludedCompaniesBlocked: excludedMatches.map((m) => m.company),
+        discoverySource,
+        notice: notice || null,
       });
     } catch (error) {
       console.error('Job discovery error:', error);
-      const message =
-        error instanceof Error ? error.message : 'Unable to discover jobs right now.';
-      res.status(502).json({ error: message });
+      const status = isGeminiQuotaError(error) ? 429 : 502;
+      const message = isGeminiQuotaError(error)
+        ? 'Gemini API quota exceeded (429) and live fallback feeds returned no results right now. Check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).'
+        : error instanceof Error
+          ? error.message
+          : 'Unable to discover jobs right now.';
+      res.status(status).json({ error: message, quotaExceeded: status === 429 });
     }
   });
 
@@ -977,8 +1134,13 @@ async function createApp() {
       res.json(draft);
     } catch (error) {
       console.error('Draft email error:', error);
-      const message = error instanceof Error ? error.message : 'Unable to draft outreach email.';
-      res.status(502).json({ error: message });
+      const isQuota = isGeminiQuotaError(error);
+      const message = isQuota
+        ? 'Gemini API quota reached (429). Check usage or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).'
+        : error instanceof Error
+          ? error.message
+          : 'Unable to draft outreach email.';
+      res.status(isQuota ? 429 : 502).json({ error: message, quotaExceeded: isQuota });
     }
   });
 
@@ -1114,12 +1276,6 @@ async function createApp() {
 
   app.post('/api/jobs/scheduled-run', requireAdminOrSchedulerAuth, async (req, res) => {
     const ai = createGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured in server secrets.',
-      });
-      return;
-    }
 
     if (schedulerRunInProgress) {
       res.status(409).json({
@@ -1217,7 +1373,13 @@ async function createApp() {
           .map((k) => k.trim().toLowerCase())
       );
 
-      const { jobs: discoveredJobs, sources, excludedMatches } = await runGeminiJobDiscovery(ai, {
+      const {
+        jobs: discoveredJobs,
+        sources,
+        excludedMatches,
+        discoverySource,
+        notice: discoveryNotice,
+      } = await runGeminiJobDiscovery(ai, {
         targetRoles,
         locations,
         workMode,
@@ -1248,6 +1410,7 @@ async function createApp() {
       let skippedNoEmailCount = 0;
       let skippedDuplicateCount = 0;
       let failedSendCount = 0;
+      let aiDraftingQuotaHit = discoverySource === 'live-job-feeds';
       const newlySentEmails: string[] = [];
       const newlyAppliedKeys: string[] = [];
       const sentRecords: Array<{ company: string; roleTitle: string; hrEmail: string; subject: string }> = [];
@@ -1268,29 +1431,42 @@ async function createApp() {
         const appliedKey = `${job.company.toLowerCase()}::${job.roleTitle.toLowerCase()}`;
         const normalizedEmail = job.hrEmail.trim().toLowerCase();
 
-        // Draft tailored email via Gemini (with deterministic fallback if AI returns incomplete draft)
+        // Conserve Gemini RPM/RPD quota: use Lite model for AI drafts on verified-email jobs,
+        // and circuit-break immediately to executive template if Gemini hits 429 or on dry-run portal-only leads.
         let draft: { subject: string; body: string };
-        try {
-          draft = await generateTailoredEmailDraft(ai, {
-            job,
-            candidate: {
-              name: candidateName,
-              role: candidateRole,
-              location: candidateLocation,
-              email: candidateEmail,
-              linkedinUrl,
-              portfolioUrl,
-              noticePeriod,
-              experienceHighlights: body.experienceHighlights || [
-                'iOS & Flutter Developer: 25% faster app loading times, Core Bluetooth (BLE), real-time signal visualization, and IoT Smart Home/Office delivery.',
-              ],
-              shippedApps,
-              skills: topSkills,
-            },
-            tone: emailTone,
-            attachResumePdf: true,
-          });
-        } catch {
+        const shouldUseAiForDraft =
+          Boolean(ai) &&
+          !aiDraftingQuotaHit &&
+          (isValidEmailAddress(job.hrEmail) || !dryRun);
+        if (shouldUseAiForDraft && ai) {
+          try {
+            draft = await generateTailoredEmailDraft(ai, {
+              preferLite: true,
+              job,
+              candidate: {
+                name: candidateName,
+                role: candidateRole,
+                location: candidateLocation,
+                email: candidateEmail,
+                linkedinUrl,
+                portfolioUrl,
+                noticePeriod,
+                experienceHighlights: body.experienceHighlights || [
+                  'Senior iOS Developer: 25% faster app loading times, Swift/SwiftUI/UIKit architecture, Core Bluetooth (BLE), CallKit VoIP, and IoT Smart Home/Office delivery.',
+                ],
+                shippedApps,
+                skills: topSkills,
+              },
+              tone: emailTone,
+              attachResumePdf: true,
+            });
+          } catch (draftError) {
+            if (isGeminiQuotaError(draftError)) {
+              aiDraftingQuotaHit = true;
+            }
+            draft = buildFallbackScheduledEmail(job, portfolioUrl, noticePeriod);
+          }
+        } else {
           draft = buildFallbackScheduledEmail(job, portfolioUrl, noticePeriod);
         }
 
@@ -1491,6 +1667,12 @@ async function createApp() {
         }
       }
 
+      const runNotice =
+        discoveryNotice ||
+        (aiDraftingQuotaHit
+          ? 'Gemini API quota reached (429) while drafting some emails — executive Native iOS templates were used automatically.'
+          : undefined);
+
       const runSummary: SchedulerRunSummary = {
         runAt: new Date().toISOString(),
         dryRun,
@@ -1502,6 +1684,8 @@ async function createApp() {
         skippedDuplicateCount,
         failedSendCount,
         summaryEmailSent,
+        discoverySource,
+        notice: runNotice,
       };
 
       res.json({
@@ -1512,12 +1696,18 @@ async function createApp() {
         excludedEmployersUsed: excludedEmployers,
         newlySentEmails,
         newlyAppliedKeys,
+        discoverySource,
+        notice: runNotice || null,
       });
     } catch (error) {
       console.error('Scheduled job run failed:', error);
-      const message =
-        error instanceof Error ? error.message : 'Scheduled job automation run failed.';
-      res.status(502).json({ error: message });
+      const isQuota = isGeminiQuotaError(error);
+      const message = isQuota
+        ? 'Gemini API quota exceeded (429) and fallback job feeds returned no results right now. Check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).'
+        : error instanceof Error
+          ? error.message
+          : 'Scheduled job automation run failed.';
+      res.status(isQuota ? 429 : 502).json({ error: message, quotaExceeded: isQuota });
     } finally {
       schedulerRunInProgress = false;
     }

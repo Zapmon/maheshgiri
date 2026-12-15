@@ -69,6 +69,8 @@ export interface SchedulerRunSummary {
   skippedDuplicateCount: number;
   failedSendCount: number;
   summaryEmailSent: boolean;
+  discoverySource?: 'gemini-search' | 'live-job-feeds';
+  notice?: string;
 }
 
 export interface JobAutomationStore {
@@ -337,6 +339,244 @@ export function isFlutterOnlyRole(candidate: {
     return true;
   }
   return false;
+}
+
+export function isNativeIosRoleMatch(candidate: {
+  roleTitle?: string;
+  summary?: string;
+}): boolean {
+  const title = (candidate.roleTitle || '').trim();
+  if (!title) return false;
+  if (isFlutterOnlyRole(candidate)) {
+    return false;
+  }
+  const hasExplicitIosTitle = /\b(ios|swift|swiftui|uikit|iphone|ipad|apple\s+mobile|objective-c)\b/i.test(
+    title
+  );
+  if (hasExplicitIosTitle) {
+    return true;
+  }
+  const isMobileEngineerTitle = /\bmobile\s+(software\s+)?(engineer|developer|architect|lead)\b/i.test(
+    title
+  );
+  if (isMobileEngineerTitle) {
+    const summary = (candidate.summary || '').toLowerCase();
+    return /\b(ios|swift|swiftui|uikit)\b/i.test(summary);
+  }
+  return false;
+}
+
+export function isGeminiQuotaError(error: unknown): boolean {
+  if (!error) return false;
+  const record = error as { status?: number; code?: number | string; message?: string };
+  if (record.status === 429 || record.code === 429 || record.code === 'RESOURCE_EXHAUSTED') {
+    return true;
+  }
+  const message =
+    typeof error === 'string'
+      ? error
+      : error instanceof Error
+        ? error.message
+        : typeof record.message === 'string'
+          ? record.message
+          : String(error);
+  return /\b429\b|resource_exhausted|exceeded your current quota|quota exceeded|rate[- ]limit|too many requests/i.test(
+    message
+  );
+}
+
+export const GEMINI_QUOTA_FALLBACK_NOTICE =
+  'Gemini API quota reached (429) on the current API key — automatically switched to live public Native iOS job feeds and executive templates so your pipeline keeps running. To restore Google Search + AI-tailored drafts, check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).';
+
+export function stripHtmlToText(raw: string, maxLength = 500): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}
+
+export function extractPublicRecruitingEmailFromText(text: string): string {
+  if (!text) return '';
+  const matches = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) ?? [];
+  const preferred: string[] = [];
+  const secondary: string[] = [];
+
+  for (const rawEmail of matches) {
+    const email = rawEmail.trim().replace(/[.,;:]+$/, '');
+    const lower = email.toLowerCase();
+    if (!isValidEmailAddress(email)) continue;
+    if (
+      /^(no-?reply|donotreply|support|privacy|legal|security|abuse|admin|sales|info|hello|press|media)@/i.test(
+        lower
+      ) ||
+      /(example\.com|test\.com|sentry\.io|himalayas\.app)$/i.test(lower)
+    ) {
+      continue;
+    }
+    if (/^(careers|jobs|hr|talent|recruiting|recruitment|hiring|people)@/i.test(lower)) {
+      preferred.push(email);
+    } else {
+      secondary.push(email);
+    }
+  }
+  return preferred[0] || secondary[0] || '';
+}
+
+export interface RawHimalayasJobItem {
+  title?: string;
+  companyName?: string;
+  excerpt?: string;
+  description?: string;
+  locationRestrictions?: string[];
+  applicationLink?: string;
+  guid?: string;
+  minSalary?: number | null;
+  maxSalary?: number | null;
+  currency?: string | null;
+  categories?: string[];
+}
+
+export interface NormalizedFeedJob {
+  company: string;
+  roleTitle: string;
+  location: string;
+  workMode: string;
+  summary: string;
+  matchedSkills: string[];
+  whyGoodFit: string;
+  hrEmail: string;
+  hrContactName: string;
+  applyUrl: string;
+  sourceUrl: string;
+  sourceName: string;
+  salaryRange: string;
+}
+
+const IOS_SKILL_MATCHERS: Array<{ label: string; regex: RegExp }> = [
+  { label: 'Swift', regex: /\bswift\b/i },
+  { label: 'SwiftUI', regex: /\bswiftui\b/i },
+  { label: 'UIKit', regex: /\buikit\b/i },
+  { label: 'iOS', regex: /\bios\b/i },
+  { label: 'Combine', regex: /\bcombine\b/i },
+  { label: 'Swift Concurrency', regex: /\b(async\/await|concurrency)\b/i },
+  { label: 'Core Data', regex: /\bcore\s*data\b/i },
+  { label: 'Core Bluetooth (BLE)', regex: /\b(ble|bluetooth)\b/i },
+  { label: 'MVVM', regex: /\bmvvm\b/i },
+  { label: 'REST APIs', regex: /\b(rest|graphql|api)\b/i },
+  { label: 'CI/CD', regex: /\b(fastlane|ci\/cd|xcode\s*cloud)\b/i },
+];
+
+export function normalizeHimalayasJobItems(
+  rawItems: RawHimalayasJobItem[],
+  excludedEmployers: string[],
+  maxResults = 6
+): {
+  jobs: NormalizedFeedJob[];
+  excludedMatches: Array<{ company: string; matchedRule: string; reason: string }>;
+} {
+  const seenKeys = new Set<string>();
+  const candidates: Array<{ job: NormalizedFeedJob; priority: number }> = [];
+  const excludedMatches: Array<{ company: string; matchedRule: string; reason: string }> = [];
+
+  for (const item of rawItems) {
+    const company = String(item.companyName || '').trim().slice(0, 120);
+    const roleTitle = String(item.title || '').trim().slice(0, 140);
+    if (!company || !roleTitle) continue;
+
+    const cleanExcerpt = stripHtmlToText(item.excerpt || item.description || '', 550);
+    if (!isNativeIosRoleMatch({ roleTitle, summary: cleanExcerpt })) {
+      continue;
+    }
+
+    const dedupeKey = `${company.toLowerCase()}::${roleTitle.toLowerCase()}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
+
+    const locations = Array.isArray(item.locationRestrictions)
+      ? item.locationRestrictions.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
+      : [];
+    const isIndia = locations.some((l) => /\bindia\b/i.test(l)) || /\bindia\b/i.test(roleTitle);
+    const isWorldwide = locations.length === 0 || locations.some((l) => /worldwide|anywhere|global/i.test(l));
+    const locationLabel =
+      locations.length === 0
+        ? 'Remote (Worldwide)'
+        : locations.length <= 3
+          ? `Remote (${locations.join(', ')})`
+          : `Remote (${locations.slice(0, 2).join(', ')} +${locations.length - 2} more)`;
+
+    const applyUrl = sanitizeHttpUrl(String(item.applicationLink || item.guid || ''));
+    const sourceUrl = sanitizeHttpUrl(String(item.guid || item.applicationLink || ''));
+    const fullTextForScan = `${roleTitle} ${cleanExcerpt} ${stripHtmlToText(item.description || '', 2500)}`;
+    const hrEmail = extractPublicRecruitingEmailFromText(fullTextForScan);
+
+    const exclusion = checkCompanyExclusion(
+      { company, hrEmail, applyUrl, sourceUrl },
+      excludedEmployers
+    );
+    if (exclusion.excluded) {
+      excludedMatches.push({
+        company,
+        matchedRule: exclusion.matchedRule || company,
+        reason: exclusion.reason || 'Matched excluded employer',
+      });
+      continue;
+    }
+
+    const matchedSkills = IOS_SKILL_MATCHERS.filter((m) => m.regex.test(fullTextForScan))
+      .map((m) => m.label)
+      .slice(0, 6);
+    if (matchedSkills.length === 0) {
+      matchedSkills.push('Swift', 'SwiftUI', 'UIKit', 'iOS');
+    }
+
+    const salaryRange =
+      typeof item.minSalary === 'number' && item.minSalary > 0
+        ? `${item.currency || 'USD'} ${item.minSalary.toLocaleString()}${
+            typeof item.maxSalary === 'number' && item.maxSalary > item.minSalary
+              ? `–${item.maxSalary.toLocaleString()}`
+              : '+'
+          }`
+        : '';
+
+    const priority =
+      (isIndia ? 10 : isWorldwide ? 7 : 3) +
+      (/\b(senior|lead|staff|principal)\b/i.test(roleTitle) ? 4 : 0) +
+      (hrEmail ? 5 : 0);
+
+    candidates.push({
+      priority,
+      job: {
+        company,
+        roleTitle,
+        location: locationLabel,
+        workMode: 'Remote',
+        summary:
+          cleanExcerpt ||
+          `Live Native iOS opening for ${roleTitle} at ${company} (${locationLabel}).`,
+        matchedSkills,
+        whyGoodFit: `Matches Mahesh's 6+ years of production native iOS (${matchedSkills.slice(0, 3).join(', ')}) and 7 live Apple App Store releases.`,
+        hrEmail,
+        hrContactName: '',
+        applyUrl,
+        sourceUrl: sourceUrl || applyUrl,
+        sourceName: 'Himalayas Live Feed',
+        salaryRange,
+      },
+    });
+  }
+
+  candidates.sort((a, b) => b.priority - a.priority);
+  return {
+    jobs: candidates.slice(0, maxResults).map((c) => c.job),
+    excludedMatches,
+  };
 }
 
 export const JOB_AUTOMATION_STORAGE_KEY = 'mahesh_portfolio_job_automation_v1';

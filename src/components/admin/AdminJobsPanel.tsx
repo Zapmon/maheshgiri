@@ -146,6 +146,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [verifyingSmtp, setVerifyingSmtp] = useState(false);
   const [panelError, setPanelError] = useState<string | null>(null);
+  const [panelNotice, setPanelNotice] = useState<string | null>(null);
   const [customDraftNote, setCustomDraftNote] = useState('');
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [pendingExternalConfirm, setPendingExternalConfirm] = useState<{
@@ -362,9 +363,10 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
 
   const handleDiscoverJobs = async () => {
     setPanelError(null);
-    if (!capabilities.serverReachable || !capabilities.aiDiscoveryAvailable) {
+    setPanelNotice(null);
+    if (!capabilities.serverReachable) {
       setPanelError(
-        'Live AI web discovery runs on the full-stack server with GEMINI_API_KEY configured. On static hosting, click "+ Add Lead" to add jobs from LinkedIn, Naukri, or Wellfound and auto-draft professional HR emails.'
+        'Live job discovery runs on the full-stack server. On static hosting, click "+ Add Lead" to add jobs from LinkedIn, Naukri, or Wellfound and auto-draft professional HR emails.'
       );
       return;
     }
@@ -398,11 +400,17 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         jobs?: Array<Partial<JobOpportunity>>;
         sources?: JobSourceCitation[];
         excludedCount?: number;
+        discoverySource?: 'gemini-search' | 'live-job-feeds';
+        notice?: string | null;
         error?: string;
       }>(response);
 
       if (!response.ok) {
         throw new Error(payload.error || `Job discovery failed (${response.status}).`);
+      }
+
+      if (payload.notice) {
+        setPanelNotice(payload.notice);
       }
 
       const incomingRaw = Array.isArray(payload.jobs) ? payload.jobs : [];
@@ -456,9 +464,11 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         payload.excludedCount && payload.excludedCount > 0
           ? ` (${payload.excludedCount} current/previous employer listing blocked)`
           : '';
+      const sourceNote =
+        payload.discoverySource === 'live-job-feeds' ? ' via live public iOS feeds' : '';
       onNotify(
         createdJobs.length > 0
-          ? `Found ${createdJobs.length} matching job opening${createdJobs.length === 1 ? '' : 's'} and drafted tailored HR emails${blockedNote}.`
+          ? `Found ${createdJobs.length} matching Native iOS opening${createdJobs.length === 1 ? '' : 's'}${sourceNote} and drafted tailored HR emails${blockedNote}.`
           : `All discovered openings are already in your outreach pipeline${blockedNote}.`
       );
     } catch (error) {
@@ -471,9 +481,10 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
 
   const handleRunAutoScheduler = async (dryRun: boolean) => {
     setPanelError(null);
-    if (!capabilities.serverReachable || !capabilities.aiDiscoveryAvailable) {
+    setPanelNotice(null);
+    if (!capabilities.serverReachable) {
       setPanelError(
-        'Auto-Scheduler requires GEMINI_API_KEY configured on the server. Select GEMINI_API_KEY in Settings -> Secrets and republish.'
+        'Auto-Scheduler requires the full-stack server. Publish this app in AI Studio to enable scheduled runs.'
       );
       return;
     }
@@ -537,11 +548,16 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         runSummary?: SchedulerRunSummary;
         jobs?: Array<Partial<JobOpportunity>>;
         sources?: JobSourceCitation[];
+        notice?: string | null;
         error?: string;
       }>(response);
 
       if (!response.ok || !payload.ok) {
         throw new Error(payload.error || `Scheduled run failed (${response.status}).`);
+      }
+
+      if (payload.notice) {
+        setPanelNotice(payload.notice);
       }
 
       const incoming = Array.isArray(payload.jobs) ? payload.jobs : [];
@@ -593,7 +609,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       if (s) {
         onNotify(
           dryRun
-            ? `Dry Run complete: ${s.discoveredCount} safe jobs drafted, ${s.excludedCount} employer listing(s) blocked.`
+            ? `Dry Run complete: ${s.discoveredCount} safe Native iOS jobs drafted, ${s.excludedCount} employer listing(s) blocked.`
             : `Auto-Scheduler complete: ${s.autoSentCount} HR email${s.autoSentCount === 1 ? '' : 's'} sent, ${s.discoveredCount} safe openings found, ${s.excludedCount} employer listing(s) blocked.`
         );
       }
@@ -648,8 +664,30 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         const payload = await safeReadJson<{
           subject?: string;
           body?: string;
+          quotaExceeded?: boolean;
           error?: string;
         }>(response);
+
+        if (response.status === 429 || payload.quotaExceeded) {
+          const fallbackDraft = buildDeterministicProfessionalEmail(
+            job,
+            content,
+            store.preferences,
+            customDraftNote
+          );
+          updateJob(job.id, (current) => ({
+            ...current,
+            emailSubject: fallbackDraft.subject,
+            emailBody: fallbackDraft.body,
+            status: current.status === 'discovered' ? 'drafted' : current.status,
+          }));
+          setPanelNotice(
+            payload.error ||
+              'Gemini API quota reached (429) — refreshed your executive Native iOS email template locally instead.'
+          );
+          onNotify(`Refreshed executive template for ${job.company} (Gemini quota fallback).`);
+          return;
+        }
 
         if (!response.ok) {
           throw new Error(payload.error || 'AI drafting failed.');
@@ -1494,6 +1532,11 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                 Last {store.lastSchedulerRun.dryRun ? 'Dry Run' : 'Auto-Scheduler Run'}:
               </strong>{' '}
               {new Date(store.lastSchedulerRun.runAt).toLocaleString()}
+              {store.lastSchedulerRun.discoverySource === 'live-job-feeds' && (
+                <span className="ml-2 text-amber-700 dark:text-amber-400 font-medium">
+                  · Live Public Feeds (Gemini 429 fallback)
+                </span>
+              )}
             </span>
             <span>
               {store.lastSchedulerRun.discoveredCount} safe found ·{' '}
@@ -1533,6 +1576,26 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           </div>
         )}
       </section>
+
+      {panelNotice && (
+        <div
+          role="status"
+          className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-900/60 px-4 py-3 flex items-start justify-between gap-3 text-xs leading-relaxed text-amber-900 dark:text-amber-200"
+        >
+          <span className="inline-flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>{panelNotice}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setPanelNotice(null)}
+            aria-label="Dismiss notice"
+            className="text-amber-600 hover:text-amber-900 dark:hover:text-amber-200"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {panelError && (
         <div

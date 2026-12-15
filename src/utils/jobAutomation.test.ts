@@ -11,12 +11,17 @@ import {
   computeSkillOverlap,
   extractExcludedEmployerList,
   extractJsonFromModelText,
+  extractPublicRecruitingEmailFromText,
   isFlutterOnlyRole,
+  isGeminiQuotaError,
+  isNativeIosRoleMatch,
   isValidEmailAddress,
+  normalizeHimalayasJobItems,
   parseImportedJobAutomationStore,
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
   sanitizeHttpUrl,
+  stripHtmlToText,
 } from './jobAutomation';
 
 test('isValidEmailAddress validates standard HR addresses and rejects CRLF header injection', () => {
@@ -253,6 +258,96 @@ test('isFlutterOnlyRole filters Flutter-only and Flutter-heavy roles while keepi
     false
   );
 });
+
+test('isGeminiQuotaError detects HTTP 429 and quota/rate-limit errors reliably', () => {
+  assert.equal(
+    isGeminiQuotaError(new Error('429 You exceeded your current quota, please check your plan.')),
+    true
+  );
+  assert.equal(isGeminiQuotaError({ status: 429, message: 'Too Many Requests' }), true);
+  assert.equal(isGeminiQuotaError({ code: 'RESOURCE_EXHAUSTED' }), true);
+  assert.equal(isGeminiQuotaError(new Error('Network timeout')), false);
+  assert.equal(isGeminiQuotaError(new Error('API key invalid')), false);
+});
+
+test('isNativeIosRoleMatch accepts Native iOS roles and rejects Flutter/React Native/non-iOS roles', () => {
+  assert.equal(isNativeIosRoleMatch({ roleTitle: 'Senior iOS Developer (SwiftUI)' }), true);
+  assert.equal(isNativeIosRoleMatch({ roleTitle: 'Lead Swift Engineer' }), true);
+  assert.equal(
+    isNativeIosRoleMatch({
+      roleTitle: 'Senior Mobile Software Engineer',
+      summary: 'Build native iOS features using Swift and UIKit.',
+    }),
+    true
+  );
+  assert.equal(isNativeIosRoleMatch({ roleTitle: 'Flutter Developer' }), false);
+  assert.equal(isNativeIosRoleMatch({ roleTitle: 'Senior React Native Engineer' }), false);
+  assert.equal(isNativeIosRoleMatch({ roleTitle: 'Product Designer Junior+' }), false);
+  assert.equal(isNativeIosRoleMatch({ roleTitle: 'Senior Back-end Developer' }), false);
+});
+
+test('stripHtmlToText and extractPublicRecruitingEmailFromText sanitize feed content safely', () => {
+  assert.equal(stripHtmlToText('<p>Swift &amp; SwiftUI&nbsp;Role</p>'), 'Swift & SwiftUI Role');
+  assert.equal(
+    extractPublicRecruitingEmailFromText(
+      'Questions? Ignore noreply@acme.com and send your resume to careers@acme.io today.'
+    ),
+    'careers@acme.io'
+  );
+  assert.equal(
+    extractPublicRecruitingEmailFromText('Contact support@acme.io or admin@himalayas.app'),
+    ''
+  );
+});
+
+test('normalizeHimalayasJobItems filters Native iOS roles, blocks excluded employers, and prioritizes India/Senior roles', () => {
+  const { jobs, excludedMatches } = normalizeHimalayasJobItems(
+    [
+      {
+        companyName: 'ToXSL Technologies Pvt Ltd',
+        title: 'Senior iOS Developer',
+        excerpt: 'Native SwiftUI role in Mohali',
+        locationRestrictions: ['India'],
+        applicationLink: 'https://toxsl.com/careers/ios',
+      },
+      {
+        companyName: 'Hivex',
+        title: 'Flutter Developer',
+        excerpt: 'Build Dart & Flutter apps',
+        locationRestrictions: [],
+        applicationLink: 'https://himalayas.app/jobs/flutter',
+      },
+      {
+        companyName: 'JumpCloud',
+        title: 'Senior Mobile Software Engineer (iOS / Android) - India',
+        excerpt: '<p>Build native iOS apps in Swift &amp; SwiftUI. Apply or email careers@jumpcloud.com.</p>',
+        locationRestrictions: ['India'],
+        applicationLink: 'https://himalayas.app/companies/jumpcloud/jobs/ios-india',
+        minSalary: 2500000,
+        maxSalary: 3500000,
+        currency: 'INR',
+      },
+      {
+        companyName: 'TensorPass',
+        title: 'iOS Engineer',
+        excerpt: 'Swift, UIKit, Combine & Core Bluetooth integrations',
+        locationRestrictions: [],
+        applicationLink: 'https://himalayas.app/companies/tensorpass/jobs/ios',
+      },
+    ],
+    ['ToXSL Technologies', 'Zapbuild Technologies'],
+    6
+  );
+
+  assert.equal(excludedMatches.length, 1);
+  assert.equal(excludedMatches[0].company, 'ToXSL Technologies Pvt Ltd');
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0].company, 'JumpCloud');
+  assert.equal(jobs[0].hrEmail, 'careers@jumpcloud.com');
+  assert.equal(jobs[1].company, 'TensorPass');
+  assert.ok(jobs[1].matchedSkills.includes('Core Bluetooth (BLE)'));
+});
+
 
 
 
