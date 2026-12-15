@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
-import { CASE_STUDIES, type CaseStudy, type ProjectCategory } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
+import type { CaseStudy, ProjectCategory } from '../data/profile';
 import { filterCaseStudies } from '../utils/portfolioFilters';
 import { CaseStudyVisual } from './CaseStudyVisual';
 
@@ -16,8 +17,11 @@ const FILTER_OPTIONS: { id: ProjectCategory; label: string }[] = [
 ];
 
 export function WorkSection({ onSelectStudy }: WorkSectionProps) {
+  const {
+    content: { caseStudies },
+  } = usePortfolio();
   const [category, setCategory] = useState<ProjectCategory>('all');
-  const visibleStudies = filterCaseStudies(CASE_STUDIES, category);
+  const visibleStudies = filterCaseStudies(caseStudies, category);
 
   return (
     <section

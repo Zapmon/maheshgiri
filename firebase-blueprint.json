@@ -1,0 +1,773 @@
+{
+  "entities": {
+    "PortfolioProfile": {
+      "title": "PortfolioProfile",
+      "description": "Public developer profile, hero copy, contact links, hero proof metrics, and core competencies.",
+      "type": "object",
+      "properties": {
+        "published": {
+          "type": "boolean",
+          "description": "Whether the portfolio profile is publicly readable."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "headline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "subheadline": {
+          "type": "string",
+          "maxLength": 700
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "contactEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "linkedinUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "linkedinLabel": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "githubUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "githubLabel": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "profilePhotoUrl": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "ogImageRelativePath": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "resumeRelativePath": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "resumeFileName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "proofMetrics": {
+          "type": "array",
+          "description": "Up to 8 hero proof metrics objects ({ value, label, detail })."
+        },
+        "coreCompetencies": {
+          "type": "array",
+          "description": "Up to 20 core engineering competency labels."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "published",
+        "name",
+        "role",
+        "headline",
+        "subheadline",
+        "summary",
+        "location",
+        "contactEmail",
+        "linkedinUrl",
+        "linkedinLabel",
+        "githubUrl",
+        "githubLabel",
+        "profilePhotoUrl",
+        "ogImageRelativePath",
+        "resumeRelativePath",
+        "resumeFileName",
+        "proofMetrics",
+        "coreCompetencies",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "PortfolioApp": {
+      "title": "PortfolioApp",
+      "description": "A live Apple App Store application entry displayed in the showcase.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "appStoreId": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "platform": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "metricLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "metricValue": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "highlights": {
+          "type": "array",
+          "description": "Up to 12 concise feature highlight strings."
+        },
+        "appStoreUrl": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "iconRelativePath": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "accentBg": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "published",
+        "appStoreId",
+        "name",
+        "tagline",
+        "category",
+        "platform",
+        "version",
+        "metricLabel",
+        "metricValue",
+        "description",
+        "highlights",
+        "appStoreUrl",
+        "iconRelativePath",
+        "accentBg",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "PortfolioCaseStudy": {
+      "title": "PortfolioCaseStudy",
+      "description": "An engineering case study detailing architecture, outcomes, and code snippets.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "category": {
+          "type": "string",
+          "enum": ["ios", "sdks", "flutter"]
+        },
+        "categoryLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "timeframe": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "impactMetric": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "challenge": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "architecture": {
+          "type": "array",
+          "description": "Up to 15 architecture bullet strings."
+        },
+        "outcomes": {
+          "type": "array",
+          "description": "Up to 15 measurable outcome strings."
+        },
+        "stack": {
+          "type": "array",
+          "description": "Up to 20 technology stack labels."
+        },
+        "codeTitle": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "codeLanguage": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "codeSnippet": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "visualType": {
+          "type": "string",
+          "enum": ["performance", "payments", "voip", "flutter"]
+        },
+        "featured": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "published",
+        "title",
+        "subtitle",
+        "category",
+        "categoryLabel",
+        "timeframe",
+        "impactMetric",
+        "summary",
+        "challenge",
+        "architecture",
+        "outcomes",
+        "stack",
+        "codeTitle",
+        "codeLanguage",
+        "codeSnippet",
+        "visualType",
+        "featured",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "PortfolioDomain": {
+      "title": "PortfolioDomain",
+      "description": "An industry application domain shipped by the developer.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "examples": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "cluster": {
+          "type": "string",
+          "enum": ["commerce", "on-demand", "social", "enterprise"]
+        },
+        "clusterLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "published",
+        "title",
+        "examples",
+        "cluster",
+        "clusterLabel",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "PortfolioExperience": {
+      "title": "PortfolioExperience",
+      "description": "A career timeline work experience item.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "company": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "period": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "highlight": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "responsibilities": {
+          "type": "array",
+          "description": "Up to 20 responsibility bullet strings."
+        },
+        "technologies": {
+          "type": "array",
+          "description": "Up to 25 technology tags."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "published",
+        "role",
+        "company",
+        "period",
+        "location",
+        "highlight",
+        "responsibilities",
+        "technologies",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "PortfolioEducation": {
+      "title": "PortfolioEducation",
+      "description": "An academic degree or certification entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "degree": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "institution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "period": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "published",
+        "degree",
+        "institution",
+        "period",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "PortfolioSkillGroup": {
+      "title": "PortfolioSkillGroup",
+      "description": "A grouped set of technical skills displayed in the skills matrix.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "order": {
+          "type": "number"
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "domain": {
+          "type": "string",
+          "enum": ["ios", "flutter", "architecture", "frameworks", "quality"]
+        },
+        "skills": {
+          "type": "array",
+          "description": "Up to 30 technical skill labels."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "order",
+        "published",
+        "title",
+        "domain",
+        "skills",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Private allowlist record granting portfolio CMS admin write privileges by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "addedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "createdAt",
+        "updatedAt",
+        "addedBy"
+      ]
+    },
+    "PortfolioAsset": {
+      "title": "PortfolioAsset",
+      "description": "Uploaded binary asset (compressed profile photo or resume PDF) stored separately from profile metadata.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["profilePhoto", "resumePdf"]
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["image", "resume"]
+        },
+        "published": {
+          "type": "boolean"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"]
+        },
+        "dataUrl": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 920000
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "published",
+        "fileName",
+        "mimeType",
+        "dataUrl",
+        "sizeBytes",
+        "createdAt",
+        "updatedAt",
+        "updatedBy"
+      ]
+    }
+  },
+  "firestore": {
+    "/portfolio/{sectionId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioProfile"
+      },
+      "description": "Singleton portfolio profile document stored at /portfolio/profile."
+    },
+    "/portfolioApps/{appId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioApp"
+      },
+      "description": "Live Apple App Store listings displayed on the public portfolio."
+    },
+    "/portfolioCaseStudies/{studyId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioCaseStudy"
+      },
+      "description": "Engineering case studies displayed on the public portfolio."
+    },
+    "/portfolioDomains/{domainId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioDomain"
+      },
+      "description": "Shipped mobile application industry domains."
+    },
+    "/portfolioExperience/{expId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioExperience"
+      },
+      "description": "Professional work experience timeline records."
+    },
+    "/portfolioEducation/{eduId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioEducation"
+      },
+      "description": "Education and degree records."
+    },
+    "/portfolioSkillGroups/{groupId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioSkillGroup"
+      },
+      "description": "Grouped technical skills matrix records."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Private admin allowlist keyed by Firebase Auth UID (strictly isolated PII)."
+    },
+    "/portfolioAssets/{assetId}": {
+      "schema": {
+        "$ref": "#/entities/PortfolioAsset"
+      },
+      "description": "Uploaded profile portrait image and resume PDF stored as dedicated documents (profilePhoto, resumePdf)."
+    }
+  }
+}

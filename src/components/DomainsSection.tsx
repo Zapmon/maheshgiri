@@ -18,7 +18,8 @@ import {
   UtensilsCrossed,
   Video,
 } from 'lucide-react';
-import { APP_DOMAINS, type AppDomain, type AppDomainCluster } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
+import type { AppDomain, AppDomainCluster } from '../data/profile';
 import { filterAppDomains } from '../utils/portfolioFilters';
 
 const CLUSTER_TABS: { id: AppDomainCluster; label: string }[] = [
@@ -62,8 +63,11 @@ const CLUSTER_ICON_STYLES: Record<AppDomain['cluster'], string> = {
 };
 
 export function DomainsSection() {
+  const {
+    content: { domains },
+  } = usePortfolio();
   const [cluster, setCluster] = useState<AppDomainCluster>('all');
-  const visibleDomains = filterAppDomains(APP_DOMAINS, cluster);
+  const visibleDomains = filterAppDomains(domains, cluster);
 
   return (
     <section
@@ -76,7 +80,7 @@ export function DomainsSection() {
             03. Industry &amp; App Domains
           </p>
           <h2 className="mt-2 font-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-950 dark:text-slate-50 text-balance">
-            16 mobile application categories shipped across consumer and enterprise.
+            {domains.length} mobile application categories shipped across consumer and enterprise.
           </h2>
           <p className="mt-3 text-[15px] leading-relaxed text-slate-600 dark:text-slate-400">
             Hands-on iOS and Flutter delivery across high-volume commerce, real-time communication,
@@ -114,7 +118,7 @@ export function DomainsSection() {
             className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0"
             data-testid="domains-count"
           >
-            Showing {visibleDomains.length} of {APP_DOMAINS.length} domains
+            Showing {visibleDomains.length} of {domains.length} domains
           </p>
         </div>
 

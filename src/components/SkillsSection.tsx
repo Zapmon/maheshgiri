@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Search, RotateCcw } from 'lucide-react';
-import { SKILL_GROUPS, type SkillDomain } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
+import type { SkillDomain } from '../data/profile';
 import { countMatchedSkills, filterSkillGroups } from '../utils/portfolioFilters';
 
 const DOMAIN_TABS: { id: SkillDomain; label: string }[] = [
@@ -13,10 +14,13 @@ const DOMAIN_TABS: { id: SkillDomain; label: string }[] = [
 ];
 
 export function SkillsSection() {
+  const {
+    content: { skillGroups },
+  } = usePortfolio();
   const [domain, setDomain] = useState<SkillDomain>('all');
   const [query, setQuery] = useState('');
 
-  const filteredGroups = filterSkillGroups(SKILL_GROUPS, domain, query);
+  const filteredGroups = filterSkillGroups(skillGroups, domain, query);
   const matchedSkillCount = countMatchedSkills(filteredGroups);
   const hasActiveFilter = domain !== 'all' || query.trim().length > 0;
 

@@ -1,0 +1,588 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1 / Global Safety Net: Default-deny catch-all first
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'jasonbarody99@gmail.com' ||
+        request.auth.token.email == 'maheshgiri700@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(listVal, maxItems) {
+      return listVal is list &&
+        listVal.size() <= maxItems &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 400));
+    }
+
+    function isValidMetricItem(metric) {
+      return metric is map &&
+        metric.keys().hasAll(['value', 'label', 'detail']) &&
+        metric.keys().hasOnly(['value', 'label', 'detail']) &&
+        isBoundedString(metric.value, 0, 40) &&
+        isBoundedString(metric.label, 0, 80) &&
+        isBoundedString(metric.detail, 0, 200);
+    }
+
+    function isValidProofMetricsList(metrics) {
+      return metrics is list &&
+        metrics.size() <= 8 &&
+        (metrics.size() == 0 || isValidMetricItem(metrics[0]));
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // =========================================================================
+    function isValidPortfolioProfile(data) {
+      return data.keys().hasAll([
+          'published', 'name', 'role', 'headline', 'subheadline', 'summary',
+          'location', 'contactEmail', 'linkedinUrl', 'linkedinLabel',
+          'githubUrl', 'githubLabel', 'profilePhotoUrl', 'ogImageRelativePath',
+          'resumeRelativePath', 'resumeFileName', 'proofMetrics',
+          'coreCompetencies', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'published', 'name', 'role', 'headline', 'subheadline', 'summary',
+          'location', 'contactEmail', 'linkedinUrl', 'linkedinLabel',
+          'githubUrl', 'githubLabel', 'profilePhotoUrl', 'ogImageRelativePath',
+          'resumeRelativePath', 'resumeFileName', 'proofMetrics',
+          'coreCompetencies', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.published is bool &&
+        isBoundedString(data.name, 1, 100) &&
+        isBoundedString(data.role, 1, 140) &&
+        isBoundedString(data.headline, 1, 240) &&
+        isBoundedString(data.subheadline, 0, 700) &&
+        isBoundedString(data.summary, 0, 1500) &&
+        isBoundedString(data.location, 0, 120) &&
+        isBoundedString(data.contactEmail, 0, 160) &&
+        isBoundedString(data.linkedinUrl, 0, 300) &&
+        isBoundedString(data.linkedinLabel, 0, 160) &&
+        isBoundedString(data.githubUrl, 0, 300) &&
+        isBoundedString(data.githubLabel, 0, 160) &&
+        isBoundedString(data.profilePhotoUrl, 0, 400) &&
+        isBoundedString(data.ogImageRelativePath, 0, 300) &&
+        isBoundedString(data.resumeRelativePath, 0, 400) &&
+        isBoundedString(data.resumeFileName, 0, 160) &&
+        isValidProofMetricsList(data.proofMetrics) &&
+        isBoundedStringList(data.coreCompetencies, 20) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPortfolioApp(data, appId) {
+      return data.keys().hasAll([
+          'id', 'order', 'published', 'appStoreId', 'name', 'tagline',
+          'category', 'platform', 'version', 'metricLabel', 'metricValue',
+          'description', 'highlights', 'appStoreUrl', 'iconRelativePath',
+          'accentBg', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'order', 'published', 'appStoreId', 'name', 'tagline',
+          'category', 'platform', 'version', 'metricLabel', 'metricValue',
+          'description', 'highlights', 'appStoreUrl', 'iconRelativePath',
+          'accentBg', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == appId &&
+        data.order is int && data.order >= 0 && data.order <= 100 &&
+        data.published is bool &&
+        isBoundedString(data.appStoreId, 0, 32) &&
+        isBoundedString(data.name, 1, 120) &&
+        isBoundedString(data.tagline, 0, 200) &&
+        isBoundedString(data.category, 0, 80) &&
+        isBoundedString(data.platform, 0, 60) &&
+        isBoundedString(data.version, 0, 40) &&
+        isBoundedString(data.metricLabel, 0, 80) &&
+        isBoundedString(data.metricValue, 0, 80) &&
+        isBoundedString(data.description, 0, 1000) &&
+        isBoundedStringList(data.highlights, 12) &&
+        isBoundedString(data.appStoreUrl, 0, 400) &&
+        isBoundedString(data.iconRelativePath, 0, 400) &&
+        isBoundedString(data.accentBg, 0, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPortfolioCaseStudy(data, studyId) {
+      return data.keys().hasAll([
+          'id', 'order', 'published', 'title', 'subtitle', 'category',
+          'categoryLabel', 'timeframe', 'impactMetric', 'summary', 'challenge',
+          'architecture', 'outcomes', 'stack', 'codeTitle', 'codeLanguage',
+          'codeSnippet', 'visualType', 'featured', 'createdAt', 'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'order', 'published', 'title', 'subtitle', 'category',
+          'categoryLabel', 'timeframe', 'impactMetric', 'summary', 'challenge',
+          'architecture', 'outcomes', 'stack', 'codeTitle', 'codeLanguage',
+          'codeSnippet', 'visualType', 'featured', 'createdAt', 'updatedAt',
+          'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == studyId &&
+        data.order is int && data.order >= 0 && data.order <= 100 &&
+        data.published is bool &&
+        isBoundedString(data.title, 1, 160) &&
+        isBoundedString(data.subtitle, 0, 280) &&
+        data.category in ['ios', 'sdks', 'flutter'] &&
+        isBoundedString(data.categoryLabel, 0, 60) &&
+        isBoundedString(data.timeframe, 0, 100) &&
+        isBoundedString(data.impactMetric, 0, 200) &&
+        isBoundedString(data.summary, 0, 800) &&
+        isBoundedString(data.challenge, 0, 1000) &&
+        isBoundedStringList(data.architecture, 15) &&
+        isBoundedStringList(data.outcomes, 15) &&
+        isBoundedStringList(data.stack, 20) &&
+        isBoundedString(data.codeTitle, 0, 100) &&
+        isBoundedString(data.codeLanguage, 0, 40) &&
+        isBoundedString(data.codeSnippet, 0, 3000) &&
+        data.visualType in ['performance', 'payments', 'voip', 'flutter'] &&
+        data.featured is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPortfolioDomain(data, domainId) {
+      return data.keys().hasAll([
+          'id', 'order', 'published', 'title', 'examples', 'cluster',
+          'clusterLabel', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'order', 'published', 'title', 'examples', 'cluster',
+          'clusterLabel', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == domainId &&
+        data.order is int && data.order >= 0 && data.order <= 100 &&
+        data.published is bool &&
+        isBoundedString(data.title, 1, 120) &&
+        isBoundedString(data.examples, 0, 240) &&
+        data.cluster in ['commerce', 'on-demand', 'social', 'enterprise'] &&
+        isBoundedString(data.clusterLabel, 0, 60) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPortfolioExperience(data, expId) {
+      return data.keys().hasAll([
+          'id', 'order', 'published', 'role', 'company', 'period',
+          'location', 'highlight', 'responsibilities', 'technologies',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'order', 'published', 'role', 'company', 'period',
+          'location', 'highlight', 'responsibilities', 'technologies',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == expId &&
+        data.order is int && data.order >= 0 && data.order <= 100 &&
+        data.published is bool &&
+        isBoundedString(data.role, 1, 120) &&
+        isBoundedString(data.company, 1, 120) &&
+        isBoundedString(data.period, 0, 80) &&
+        isBoundedString(data.location, 0, 100) &&
+        isBoundedString(data.highlight, 0, 400) &&
+        isBoundedStringList(data.responsibilities, 20) &&
+        isBoundedStringList(data.technologies, 25) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPortfolioEducation(data, eduId) {
+      return data.keys().hasAll([
+          'id', 'order', 'published', 'degree', 'institution', 'period',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'order', 'published', 'degree', 'institution', 'period',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == eduId &&
+        data.order is int && data.order >= 0 && data.order <= 50 &&
+        data.published is bool &&
+        isBoundedString(data.degree, 1, 160) &&
+        isBoundedString(data.institution, 1, 160) &&
+        isBoundedString(data.period, 0, 80) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPortfolioSkillGroup(data, groupId) {
+      return data.keys().hasAll([
+          'id', 'order', 'published', 'title', 'domain', 'skills',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'order', 'published', 'title', 'domain', 'skills',
+          'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == groupId &&
+        data.order is int && data.order >= 0 && data.order <= 50 &&
+        data.published is bool &&
+        isBoundedString(data.title, 1, 120) &&
+        data.domain in ['ios', 'flutter', 'architecture', 'frameworks', 'quality'] &&
+        isBoundedStringList(data.skills, 30) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt', 'addedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'role', 'createdAt', 'updatedAt', 'addedBy'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == adminId &&
+        isBoundedString(data.email, 3, 160) &&
+        isBoundedString(data.displayName, 0, 120) &&
+        data.role == 'admin' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.addedBy) &&
+        data.addedBy == request.auth.uid;
+    }
+
+    function isSafeAssetDataUrl(url, kind) {
+      return url is string &&
+        url.size() >= 32 &&
+        url.size() <= 920000 &&
+        (
+          (kind == 'image' && (
+            url[0:23] == 'data:image/jpeg;base64,' ||
+            url[0:22] == 'data:image/png;base64,' ||
+            url[0:23] == 'data:image/webp;base64,'
+          )) ||
+          (kind == 'resume' && url[0:28] == 'data:application/pdf;base64,')
+        );
+    }
+
+    function isValidPortfolioAsset(data, assetId) {
+      return data.keys().hasAll([
+          'id', 'kind', 'published', 'fileName', 'mimeType', 'dataUrl',
+          'sizeBytes', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'kind', 'published', 'fileName', 'mimeType', 'dataUrl',
+          'sizeBytes', 'createdAt', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.id in ['profilePhoto', 'resumePdf'] &&
+        data.id == assetId &&
+        data.kind in ['image', 'resume'] &&
+        ((assetId == 'profilePhoto' && data.kind == 'image') ||
+         (assetId == 'resumePdf' && data.kind == 'resume')) &&
+        data.published is bool &&
+        isBoundedString(data.fileName, 1, 160) &&
+        data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'] &&
+        isSafeAssetDataUrl(data.dataUrl, data.kind) &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 700000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // Singleton portfolio profile (/portfolio/profile)
+    match /portfolio/{sectionId} {
+      allow get: if isValidId(sectionId) && sectionId == 'profile' && (
+        resource == null || existing().published == true || isAdmin()
+      );
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(sectionId) &&
+        sectionId == 'profile' &&
+        isValidPortfolioProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(sectionId) &&
+        sectionId == 'profile' &&
+        isValidPortfolioProfile(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'published', 'name', 'role', 'headline', 'subheadline', 'summary',
+          'location', 'contactEmail', 'linkedinUrl', 'linkedinLabel',
+          'githubUrl', 'githubLabel', 'profilePhotoUrl', 'ogImageRelativePath',
+          'resumeRelativePath', 'resumeFileName', 'proofMetrics',
+          'coreCompetencies', 'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if false;
+    }
+
+    // Live Apple App Store apps
+    match /portfolioApps/{appId} {
+      allow get: if isValidId(appId) && (resource == null || existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(appId) &&
+        isValidPortfolioApp(incoming(), appId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(appId) &&
+        isValidPortfolioApp(incoming(), appId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'published', 'appStoreId', 'name', 'tagline', 'category',
+          'platform', 'version', 'metricLabel', 'metricValue', 'description',
+          'highlights', 'appStoreUrl', 'iconRelativePath', 'accentBg',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(appId) && isAdmin();
+    }
+
+    // Engineering Case Studies
+    match /portfolioCaseStudies/{studyId} {
+      allow get: if isValidId(studyId) && (resource == null || existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(studyId) &&
+        isValidPortfolioCaseStudy(incoming(), studyId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(studyId) &&
+        isValidPortfolioCaseStudy(incoming(), studyId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'published', 'title', 'subtitle', 'category',
+          'categoryLabel', 'timeframe', 'impactMetric', 'summary', 'challenge',
+          'architecture', 'outcomes', 'stack', 'codeTitle', 'codeLanguage',
+          'codeSnippet', 'visualType', 'featured', 'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(studyId) && isAdmin();
+    }
+
+    // App Domains
+    match /portfolioDomains/{domainId} {
+      allow get: if isValidId(domainId) && (resource == null || existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(domainId) &&
+        isValidPortfolioDomain(incoming(), domainId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(domainId) &&
+        isValidPortfolioDomain(incoming(), domainId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'published', 'title', 'examples', 'cluster',
+          'clusterLabel', 'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(domainId) && isAdmin();
+    }
+
+    // Work Experience
+    match /portfolioExperience/{expId} {
+      allow get: if isValidId(expId) && (resource == null || existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(expId) &&
+        isValidPortfolioExperience(incoming(), expId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(expId) &&
+        isValidPortfolioExperience(incoming(), expId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'published', 'role', 'company', 'period', 'location',
+          'highlight', 'responsibilities', 'technologies', 'updatedAt',
+          'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(expId) && isAdmin();
+    }
+
+    // Education
+    match /portfolioEducation/{eduId} {
+      allow get: if isValidId(eduId) && (resource == null || existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(eduId) &&
+        isValidPortfolioEducation(incoming(), eduId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(eduId) &&
+        isValidPortfolioEducation(incoming(), eduId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'published', 'degree', 'institution', 'period',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(eduId) && isAdmin();
+    }
+
+    // Technical Skill Groups
+    match /portfolioSkillGroups/{groupId} {
+      allow get: if isValidId(groupId) && (resource == null || existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        isValidPortfolioSkillGroup(incoming(), groupId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        isValidPortfolioSkillGroup(incoming(), groupId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'order', 'published', 'title', 'domain', 'skills',
+          'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(groupId) && isAdmin();
+    }
+
+    // Private Admin Allowlist (PII isolated to self-get or verified admins)
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() && isValidId(adminId) && (
+        request.auth.uid == adminId || isAdmin()
+      );
+      allow list: if isAdmin() && existing().role == 'admin';
+      allow create: if isVerifiedUser() &&
+        isValidId(adminId) &&
+        isValidAdminUser(incoming(), adminId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(adminId) &&
+        isValidAdminUser(incoming(), adminId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'displayName', 'role', 'updatedAt', 'addedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() &&
+        isValidId(adminId) &&
+        adminId != request.auth.uid &&
+        isAdmin();
+    }
+
+    // Dedicated Portfolio Assets (/portfolioAssets/profilePhoto and /portfolioAssets/resumePdf)
+    match /portfolioAssets/{assetId} {
+      allow get: if isValidId(assetId) &&
+        assetId in ['profilePhoto', 'resumePdf'] && (
+          resource == null || existing().published == true || isAdmin()
+        );
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(assetId) &&
+        assetId in ['profilePhoto', 'resumePdf'] &&
+        isValidPortfolioAsset(incoming(), assetId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(assetId) &&
+        assetId in ['profilePhoto', 'resumePdf'] &&
+        isValidPortfolioAsset(incoming(), assetId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'kind', 'published', 'fileName', 'mimeType', 'dataUrl',
+          'sizeBytes', 'updatedAt', 'updatedBy'
+        ]) &&
+        isAdmin();
+      allow delete: if isVerifiedUser() &&
+        isValidId(assetId) &&
+        assetId in ['profilePhoto', 'resumePdf'] &&
+        isAdmin();
+    }
+  }
+}

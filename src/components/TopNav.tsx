@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowDownToLine, Menu, X } from 'lucide-react';
-import { PROFILE } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
 import type { ThemePreference } from '../utils/theme';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -20,6 +20,10 @@ const NAV_LINKS = [
 
 export function TopNav({ resumeHref, theme, onChangeTheme }: TopNavProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const {
+    content: { profile },
+    resolvedResumeFileName,
+  } = usePortfolio();
 
   return (
     <header className="sticky top-0 z-40 bg-[#F8F9FB]/92 dark:bg-[#090C11]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 transition-colors duration-200">
@@ -28,7 +32,7 @@ export function TopNav({ resumeHref, theme, onChangeTheme }: TopNavProps) {
           href="#top"
           className="font-display text-lg font-bold tracking-tight text-slate-950 dark:text-slate-50 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0066CC] dark:focus-visible:outline-sky-400 rounded-sm"
         >
-          {PROFILE.name}
+          {profile.name}
         </a>
 
         <nav
@@ -49,7 +53,7 @@ export function TopNav({ resumeHref, theme, onChangeTheme }: TopNavProps) {
         <div className="flex items-center gap-3 shrink-0">
           <a
             href={resumeHref}
-            download={PROFILE.resumeFileName}
+            download={resolvedResumeFileName}
             className="hidden sm:inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-slate-950 dark:bg-[#0071E3] hover:bg-[#0066CC] dark:hover:bg-[#1E88F5] rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0066CC] dark:focus-visible:outline-sky-400"
           >
             <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
@@ -98,7 +102,7 @@ export function TopNav({ resumeHref, theme, onChangeTheme }: TopNavProps) {
             </div>
             <a
               href={resumeHref}
-              download={PROFILE.resumeFileName}
+              download={resolvedResumeFileName}
               onClick={() => setMobileOpen(false)}
               className="mt-3 inline-flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium text-white bg-slate-950 dark:bg-[#0071E3] hover:bg-[#0066CC] dark:hover:bg-[#1E88F5] rounded-lg transition-colors"
             >

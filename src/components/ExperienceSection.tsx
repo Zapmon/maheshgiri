@@ -16,7 +16,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
-import { CORE_COMPETENCIES, EDUCATION, EXPERIENCE } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
 
 type IconComponent = ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
 
@@ -37,6 +37,10 @@ const EXPERIENCE_TENURE_LABELS: Record<string, string> = {
 };
 
 export function ExperienceSection() {
+  const {
+    content: { experience, education, coreCompetencies },
+  } = usePortfolio();
+
   return (
     <section
       id="experience"
@@ -69,7 +73,7 @@ export function ExperienceSection() {
           />
 
           <div className="space-y-6">
-            {EXPERIENCE.map((item, index) => {
+            {experience.map((item, index) => {
               const isCurrent = index === 0;
               const RoleIcon = isCurrent ? Layers : Code2;
               const tenureNote = EXPERIENCE_TENURE_LABELS[item.id] ?? '';
@@ -180,12 +184,12 @@ export function ExperienceSection() {
                 Education
               </h3>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                2 Degrees
+                {education.length} {education.length === 1 ? 'Degree' : 'Degrees'}
               </span>
             </div>
 
             <div className="flex-1 flex flex-col gap-4">
-              {EDUCATION.map((edu, idx) => (
+              {education.map((edu, idx) => (
                 <div
                   key={edu.id}
                   className="flex-1 rounded-2xl bg-white dark:bg-[#121823] border border-slate-200/90 dark:border-slate-800/90 p-5 sm:p-6 flex items-start gap-4"
@@ -227,13 +231,13 @@ export function ExperienceSection() {
                 Core Competencies
               </h3>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                {CORE_COMPETENCIES.length} Pillars
+                {coreCompetencies.length} Pillars
               </span>
             </div>
 
             <div className="flex-1 rounded-2xl bg-white dark:bg-[#121823] border border-slate-200/90 dark:border-slate-800/90 p-6 sm:p-7">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-                {CORE_COMPETENCIES.map((competency, index) => {
+                {coreCompetencies.map((competency, index) => {
                   const Icon = COMPETENCY_ICONS[index % COMPETENCY_ICONS.length];
                   return (
                     <div

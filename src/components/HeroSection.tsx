@@ -13,7 +13,7 @@ import {
   Volume2,
   Wifi,
 } from 'lucide-react';
-import { PROFILE, PROOF_METRICS } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
 import type { ThemePreference } from '../utils/theme';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -59,6 +59,9 @@ const MARQUEE_ITEMS = [
 ];
 
 export function HeroSection({ resumeHref, theme, onChangeTheme }: HeroSectionProps) {
+  const {
+    content: { profile, proofMetrics },
+  } = usePortfolio();
   const [activePreview, setActivePreview] = useState<PreviewMode>('profiler');
   const [optimizedMode, setOptimizedMode] = useState(true);
   const [selectedGateway, setSelectedGateway] = useState<GatewayOption>('Apple Pay');
@@ -66,6 +69,10 @@ export function HeroSection({ resumeHref, theme, onChangeTheme }: HeroSectionPro
   const [speakerOn, setSpeakerOn] = useState(true);
 
   const gatewayInfo = GATEWAY_DETAILS[selectedGateway];
+  const highlightPhrase = 'iOS and Flutter';
+  const headlineParts = profile.headline.includes(highlightPhrase)
+    ? profile.headline.split(highlightPhrase)
+    : null;
 
   return (
     <section id="top" className="hero-canvas relative overflow-hidden transition-colors duration-200">
@@ -80,7 +87,7 @@ export function HeroSection({ resumeHref, theme, onChangeTheme }: HeroSectionPro
             <div>
               <p className="text-sm font-medium text-slate-600 dark:text-slate-400 flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2">
                 <span className="text-[#0066CC] dark:text-sky-400 font-semibold">
-                  {PROFILE.role}
+                  {profile.role}
                 </span>
                 <span
                   aria-hidden="true"
@@ -88,19 +95,25 @@ export function HeroSection({ resumeHref, theme, onChangeTheme }: HeroSectionPro
                 >
                   ·
                 </span>
-                <span>{PROFILE.location}</span>
+                <span>{profile.location}</span>
               </p>
 
               <h1 className="mt-5 font-display text-[clamp(2.45rem,4.6vw,3.8rem)] font-bold tracking-[-0.032em] leading-[1.05] text-slate-950 dark:text-slate-50 text-balance max-w-2xl">
-                Building fast, resilient{' '}
-                <span className="bg-gradient-to-r from-[#0052A3] via-[#0066CC] to-[#0284C7] dark:from-[#38BDF8] dark:via-[#60A5FA] dark:to-[#0EA5E9] bg-clip-text text-transparent">
-                  iOS and Flutter
-                </span>{' '}
-                apps for the App Store.
+                {headlineParts ? (
+                  <>
+                    {headlineParts[0]}
+                    <span className="bg-gradient-to-r from-[#0052A3] via-[#0066CC] to-[#0284C7] dark:from-[#38BDF8] dark:via-[#60A5FA] dark:to-[#0EA5E9] bg-clip-text text-transparent">
+                      {highlightPhrase}
+                    </span>
+                    {headlineParts.slice(1).join(highlightPhrase)}
+                  </>
+                ) : (
+                  profile.headline
+                )}
               </h1>
 
               <p className="mt-6 text-base sm:text-[17px] leading-[1.68] text-slate-600 dark:text-slate-300 max-w-[58ch]">
-                {PROFILE.subheadline}
+                {profile.subheadline}
               </p>
 
               <p className="mt-5 text-xs sm:text-[13px] font-medium text-slate-500 dark:text-slate-400 leading-relaxed">
@@ -487,9 +500,9 @@ export function HeroSection({ resumeHref, theme, onChangeTheme }: HeroSectionPro
           transition={{ duration: 0.45, delay: 0.16, ease: [0.16, 1, 0.3, 1] }}
           className="mt-12 sm:mt-14 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
         >
-          {PROOF_METRICS.map((metric) => (
+          {proofMetrics.map((metric, idx) => (
             <div
-              key={metric.label}
+              key={`${metric.label}-${idx}`}
               className="rounded-2xl bg-white/90 dark:bg-[#121823]/95 backdrop-blur-xs border border-slate-200/90 dark:border-slate-800/90 p-5 flex flex-col justify-between transition-colors duration-200"
             >
               <p className="font-display text-3xl font-bold tracking-tight text-slate-950 dark:text-slate-50 tabular-nums">

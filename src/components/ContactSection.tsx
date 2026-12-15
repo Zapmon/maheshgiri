@@ -1,10 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ArrowDownToLine, Check, Copy, ExternalLink, Mail, Send } from 'lucide-react';
-import { PROFILE } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
 import {
   buildMailtoHref,
   hasValidationErrors,
-  resolvePublicAssetUrl,
   validateContactForm,
   type ContactFormErrors,
   type ContactFormInput,
@@ -22,19 +21,32 @@ const INITIAL_FORM: ContactFormInput = {
 };
 
 export function ContactSection({ resumeHref }: ContactSectionProps) {
+  const {
+    content: { profile },
+    resolvedProfilePhotoUrl,
+    resolvedResumeFileName,
+  } = usePortfolio();
   const [form, setForm] = useState<ContactFormInput>(INITIAL_FORM);
   const [errors, setErrors] = useState<ContactFormErrors>({});
   const [submittedHref, setSubmittedHref] = useState<string | null>(null);
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const profilePhotoHref = resolvePublicAssetUrl(
-    import.meta.env.BASE_URL,
-    PROFILE.profilePhotoUrl
-  );
+  const profilePhotoHref = resolvedProfilePhotoUrl;
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [profilePhotoHref]);
+
+  const initials = profile.name
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 
   const handleCopyEmail = async () => {
     try {
-      await navigator.clipboard.writeText(PROFILE.email);
+      await navigator.clipboard.writeText(profile.email);
       setCopiedEmail(true);
       window.setTimeout(() => setCopiedEmail(false), 2500);
     } catch {
@@ -51,7 +63,7 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
       return;
     }
 
-    const mailtoHref = buildMailtoHref(PROFILE.email, form);
+    const mailtoHref = buildMailtoHref(profile.email, form);
     setSubmittedHref(mailtoHref);
   };
 
@@ -81,14 +93,14 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
 
               <div className="mt-7 rounded-2xl bg-white dark:bg-[#121823] border border-slate-200/90 dark:border-slate-800/90 p-4 flex items-center gap-4">
                 <div className="w-16 h-16 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-800 ring-1 ring-slate-900/10 dark:ring-white/15 shrink-0 flex items-center justify-center">
-                  {avatarFailed ? (
+                  {avatarFailed || !profilePhotoHref ? (
                     <span className="font-display text-lg font-bold text-[#0066CC] dark:text-sky-400">
-                      MG
+                      {initials}
                     </span>
                   ) : (
                     <img
                       src={profilePhotoHref}
-                      alt={`${PROFILE.name}, ${PROFILE.role}`}
+                      alt={`${profile.name}, ${profile.role}`}
                       width={64}
                       height={64}
                       loading="lazy"
@@ -100,10 +112,10 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
                 </div>
                 <div className="min-w-0">
                   <p className="font-display text-base font-bold text-slate-950 dark:text-slate-50 leading-snug">
-                    {PROFILE.name}
+                    {profile.name}
                   </p>
                   <p className="text-xs font-semibold text-[#0066CC] dark:text-sky-400 mt-0.5">
-                    {PROFILE.role}
+                    {profile.role}
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     Open to Senior iOS &amp; Flutter Roles
@@ -116,7 +128,7 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
                   <div>
                     <dt className="text-xs text-slate-500 dark:text-slate-400">Email</dt>
                     <dd className="mt-0.5 font-medium text-slate-950 dark:text-slate-100">
-                      {PROFILE.email}
+                      {profile.email}
                     </dd>
                   </div>
                   <button
@@ -145,7 +157,7 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
                   <div>
                     <dt className="text-xs text-slate-500 dark:text-slate-400">Location</dt>
                     <dd className="mt-0.5 font-medium text-slate-950 dark:text-slate-100">
-                      {PROFILE.location}
+                      {profile.location}
                     </dd>
                   </div>
                 </div>
@@ -155,7 +167,7 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
                     <dt className="text-xs text-slate-500 dark:text-slate-400">Profiles</dt>
                     <dd className="mt-1 flex flex-wrap items-center gap-4">
                       <a
-                        href={PROFILE.githubUrl}
+                        href={profile.githubUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-medium text-slate-900 dark:text-slate-100 hover:text-[#0066CC] dark:hover:text-sky-400 transition-colors"
@@ -167,7 +179,7 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
                         ·
                       </span>
                       <a
-                        href={PROFILE.linkedinUrl}
+                        href={profile.linkedinUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-medium text-slate-900 dark:text-slate-100 hover:text-[#0066CC] dark:hover:text-sky-400 transition-colors"
@@ -184,11 +196,11 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
             <div className="mt-8">
               <a
                 href={resumeHref}
-                download={PROFILE.resumeFileName}
+                download={resolvedResumeFileName}
                 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-950 dark:text-slate-100 hover:text-[#0066CC] dark:hover:text-sky-400 transition-colors"
               >
                 <ArrowDownToLine className="w-4 h-4" aria-hidden="true" />
-                <span>Download Mahesh Giri Resume (PDF)</span>
+                <span>Download {profile.name} Resume (PDF)</span>
               </a>
             </div>
           </div>
@@ -365,7 +377,7 @@ export function ContactSection({ resumeHref }: ContactSectionProps) {
 
                   <div className="pt-1 flex flex-wrap items-center justify-between gap-4">
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Prepares a direct email to {PROFILE.email}
+                      Prepares a direct email to {profile.email}
                     </p>
                     <button
                       type="submit"

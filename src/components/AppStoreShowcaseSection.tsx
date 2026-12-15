@@ -1,12 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
 import { ArrowUpRight, Smartphone } from 'lucide-react';
-import { LIVE_APP_STORE_APPS, type LiveAppItem } from '../data/profile';
+import { usePortfolio } from '../context/PortfolioContext';
+import type { LiveAppItem } from '../data/profile';
 import { resolvePublicAssetUrl } from '../utils/portfolioFilters';
 
 function AppStoreIcon({ app }: { app: LiveAppItem }) {
   const [failed, setFailed] = useState(false);
   const iconSrc = resolvePublicAssetUrl(import.meta.env.BASE_URL, app.iconRelativePath);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [iconSrc]);
+
   const initials = app.name
     .split(' ')
     .map((part) => part[0])
@@ -14,7 +20,7 @@ function AppStoreIcon({ app }: { app: LiveAppItem }) {
     .slice(0, 2)
     .toUpperCase();
 
-  if (failed) {
+  if (failed || !iconSrc) {
     return (
       <div
         className={`w-[68px] h-[68px] rounded-[22%] bg-gradient-to-br ${app.accentBg} border border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center shrink-0`}
@@ -45,6 +51,10 @@ function AppStoreIcon({ app }: { app: LiveAppItem }) {
 }
 
 export function AppStoreShowcaseSection() {
+  const {
+    content: { liveApps },
+  } = usePortfolio();
+
   return (
     <section
       id="apps"
@@ -67,7 +77,7 @@ export function AppStoreShowcaseSection() {
           </div>
 
           <p className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-            {LIVE_APP_STORE_APPS.length} Verified App Store Listings
+            {liveApps.length} Verified App Store {liveApps.length === 1 ? 'Listing' : 'Listings'}
           </p>
         </div>
 
@@ -75,10 +85,9 @@ export function AppStoreShowcaseSection() {
           className="mt-10 grid grid-cols-1 md:grid-cols-2 gap-6"
           data-testid="live-apps-grid"
         >
-          {LIVE_APP_STORE_APPS.map((app, index) => {
+          {liveApps.map((app, index) => {
             const isOddTrailing =
-              LIVE_APP_STORE_APPS.length % 2 === 1 &&
-              index === LIVE_APP_STORE_APPS.length - 1;
+              liveApps.length % 2 === 1 && index === liveApps.length - 1;
 
             return (
               <motion.article

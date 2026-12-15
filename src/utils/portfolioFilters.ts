@@ -131,7 +131,14 @@ export function buildMailtoHref(recipientEmail: string, input: ContactFormInput)
 }
 
 export function resolvePublicAssetUrl(baseUrl: string, relativePath: string): string {
+  const trimmed = relativePath.trim();
+  if (!trimmed) {
+    return '';
+  }
+  if (/^(https?:\/\/|data:)/i.test(trimmed)) {
+    return trimmed;
+  }
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
-  const cleanRelative = relativePath.replace(/^\/+/, '');
+  const cleanRelative = trimmed.replace(/^\/+/, '');
   return `${cleanBase}${cleanRelative}`;
 }
