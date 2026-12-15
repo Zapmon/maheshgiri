@@ -16,6 +16,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Send,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -27,6 +28,7 @@ import { usePortfolio } from '../../context/PortfolioContext';
 import type { ThemePreference } from '../../utils/theme';
 import { serializePortfolioContent } from '../../utils/portfolioStore';
 import { AdminOverviewPanel, type AdminSectionId } from './AdminOverviewPanel';
+import { AdminJobsPanel } from './AdminJobsPanel';
 import { AdminProfilePanel } from './AdminProfilePanel';
 import { AdminAppsPanel } from './AdminAppsPanel';
 import { AdminWorkPanel } from './AdminWorkPanel';
@@ -50,6 +52,7 @@ type IconType = ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
 
 const NAV_ITEMS: { id: AdminSectionId; label: string; shortLabel: string; icon: IconType }[] = [
   { id: 'overview', label: 'Overview & Cloud Sync', shortLabel: 'Overview', icon: LayoutDashboard },
+  { id: 'jobs', label: 'Job Automation', shortLabel: 'Jobs', icon: Send },
   { id: 'profile', label: 'Profile & Hero', shortLabel: 'Profile', icon: User },
   { id: 'apps', label: 'App Store Apps', shortLabel: 'Apps', icon: Smartphone },
   { id: 'work', label: 'Case Studies', shortLabel: 'Work', icon: Layers },
@@ -521,6 +524,7 @@ export function AdminConsole({ theme, onChangeTheme, onExitAdmin }: AdminConsole
               onNotify={setNotice}
             />
           )}
+          {activeSection === 'jobs' && <AdminJobsPanel onNotify={setNotice} />}
           {activeSection === 'profile' && <AdminProfilePanel onNotify={setNotice} />}
           {activeSection === 'apps' && <AdminAppsPanel onNotify={setNotice} />}
           {activeSection === 'work' && <AdminWorkPanel onNotify={setNotice} />}

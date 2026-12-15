@@ -17,6 +17,7 @@ import {
   Layers,
   Loader2,
   RefreshCw,
+  Send,
   Smartphone,
   Upload,
   User,
@@ -37,6 +38,7 @@ import {
 
 export type AdminSectionId =
   | 'overview'
+  | 'jobs'
   | 'profile'
   | 'apps'
   | 'work'
@@ -271,6 +273,14 @@ export function AdminOverviewPanel({
       count: `${stats.domains} domains`,
       preview: 'Commerce, On-Demand, Social & Enterprise IoT clusters',
       detail: 'Curate mobile application categories and example product verticals.',
+    },
+    {
+      id: 'jobs',
+      icon: Send,
+      title: 'Job Automation & HR Outreach',
+      count: 'Live AI Search + Mailer',
+      preview: 'Auto-match iOS & Flutter roles and draft executive HR emails',
+      detail: 'Discover openings matched to your skills, customize outreach, and send with Resume PDF.',
     },
   ];
 
