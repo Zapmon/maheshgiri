@@ -15,7 +15,7 @@ import {
   type User,
 } from 'firebase/auth';
 import defaultPortraitUrl from '../assets/images/developer_profile_portrait_1796841110423.jpg';
-import { auth, googleProvider } from '../firebase';
+import { auth, googleProvider, isFirebaseConfigured } from '../firebase';
 import {
   compressProfileImage,
   dataUrlToBlobUrl,
@@ -154,6 +154,14 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   // 1. Track Firebase Authentication state
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setUser(null);
+      setIsAdmin(false);
+      setCheckingAdmin(false);
+      setAuthReady(true);
+      return;
+    }
+
     let active = true;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       if (!active) return;
@@ -195,6 +203,24 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   // 2. Load portfolio + uploaded cloud assets from Firestore
   const loadPortfolio = useCallback(async (): Promise<boolean> => {
+    if (!isFirebaseConfigured) {
+      cloudContentRef.current = null;
+      const contentUrl = resolvePublicAssetUrl(import.meta.env.BASE_URL, 'portfolio-content.json');
+      try {
+        const response = await fetch(contentUrl, { cache: 'no-cache' });
+        if (response.ok) {
+          const json: unknown = await response.json();
+          const normalized = normalizePortfolioContent(json, factoryDefaults);
+          contentRef.current = normalized;
+          setContent(normalized);
+        }
+      } catch {
+        // Keep bundled factoryDefaults
+      }
+      setCloudStatus('uninitialized');
+      return true;
+    }
+
     setCloudStatus('loading');
     try {
       const [snapshot, assets] = await Promise.all([
@@ -246,9 +272,13 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
   }, [loadPortfolio]);
 
   const queueCloudSave = useCallback((nextContent: PortfolioContent): Promise<boolean> => {
-    const activeUid = auth.currentUser?.uid;
+    const activeUid = isFirebaseConfigured ? auth?.currentUser?.uid : undefined;
     if (!activeUid) {
-      setSyncError('Sign in with an authorized Google admin account to save changes to Firebase.');
+      setSyncError(
+        isFirebaseConfigured
+          ? 'Sign in with an authorized Google admin account to save changes to Firebase.'
+          : 'Firebase environment secrets (VITE_FIREBASE_*) are not configured for this build.'
+      );
       return Promise.resolve(false);
     }
 
@@ -444,6 +474,12 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   const signInWithGoogle = useCallback(async () => {
     setSyncError(null);
+    if (!isFirebaseConfigured || !auth) {
+      setSyncError(
+        'Firebase is not configured for this build. Add VITE_FIREBASE_* secrets in GitHub Actions settings.'
+      );
+      return;
+    }
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error) {
@@ -453,6 +489,9 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
 
   const signOutUser = useCallback(async () => {
     setSyncError(null);
+    if (!isFirebaseConfigured || !auth) {
+      return;
+    }
     await signOut(auth);
   }, []);
 
