@@ -223,6 +223,14 @@ export function AdminOverviewPanel({
     detail: string;
   }[] = [
     {
+      id: 'jobs',
+      icon: Send,
+      title: 'Job Automation & HR Outreach',
+      count: 'Live AI Search + Mailer',
+      preview: 'Auto-match iOS & Flutter roles and draft executive HR emails',
+      detail: 'Discover openings matched to your skills, customize outreach, and send with Resume PDF.',
+    },
+    {
       id: 'profile',
       icon: User,
       title: 'Profile, Hero & Resume',
@@ -273,14 +281,6 @@ export function AdminOverviewPanel({
       count: `${stats.domains} domains`,
       preview: 'Commerce, On-Demand, Social & Enterprise IoT clusters',
       detail: 'Curate mobile application categories and example product verticals.',
-    },
-    {
-      id: 'jobs',
-      icon: Send,
-      title: 'Job Automation & HR Outreach',
-      count: 'Live AI Search + Mailer',
-      preview: 'Auto-match iOS & Flutter roles and draft executive HR emails',
-      detail: 'Discover openings matched to your skills, customize outreach, and send with Resume PDF.',
     },
   ];
 
@@ -399,6 +399,15 @@ export function AdminOverviewPanel({
                 <span>{refreshing ? 'Refreshing…' : 'Refresh from Cloud'}</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => onNavigate('jobs')}
+              className={`${ADMIN_SECONDARY_BTN_CLASS} py-2.5 border-[#0066CC]/35 dark:border-sky-400/35 text-[#0066CC] dark:text-sky-400`}
+            >
+              <Send className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Job Automation</span>
+            </button>
 
             <button
               type="button"

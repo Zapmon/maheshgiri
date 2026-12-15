@@ -476,7 +476,7 @@ export function PortfolioProvider({ children }: { children: ReactNode }) {
     setSyncError(null);
     if (!isFirebaseConfigured || !auth) {
       setSyncError(
-        'Firebase is not configured for this build. Add VITE_FIREBASE_* secrets in GitHub Actions settings.'
+        'Firebase is not configured in this environment. Add your VITE_FIREBASE_* keys in Settings → Secrets (AI Studio) or GitHub Actions Secrets.'
       );
       return;
     }
