@@ -13,20 +13,23 @@ import {
   GEMINI_QUOTA_FALLBACK_NOTICE,
   PUBLIC_PORTFOLIO_URL,
   checkCompanyExclusion,
+  evaluateTrustedJobSource,
   extractExcludedEmployerList,
   extractJsonFromModelText,
   isFlutterOnlyRole,
   isGeminiQuotaError,
+  isNativeIosRoleMatch,
   isValidEmailAddress,
-  normalizeHimalayasJobItems,
+  normalizeOfficialCompanyJobItems,
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
   sanitizeHttpUrl,
   type GithubWorkflowRunInfo,
   type JobSourceCitation,
-  type RawHimalayasJobItem,
+  type OfficialAtsRawItem,
   type SchedulerHistorySnapshot,
   type SchedulerRunSummary,
+  type TrustedSourceMode,
 } from './src/utils/jobAutomation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -574,57 +577,211 @@ interface DiscoveredJobPayload {
 const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
 const GEMINI_LITE_MODEL = 'gemini-3.5-flash-lite';
 
-const LIVE_HIMALAYAS_IOS_FEED_URLS = [
-  'https://himalayas.app/jobs/api/search?q=iOS+India&limit=25',
-  'https://himalayas.app/jobs/api/search?q=iOS&worldwide=true&limit=25',
-  'https://himalayas.app/jobs/api/search?q=Swift&worldwide=true&limit=25',
-  'https://himalayas.app/jobs/api/search?q=SwiftUI&worldwide=true&limit=25',
-] as const;
+const OFFICIAL_GREENHOUSE_BOARDS: ReadonlyArray<{ slug: string; company: string }> = [
+  { slug: 'stripe', company: 'Stripe' },
+  { slug: 'coinbase', company: 'Coinbase' },
+  { slug: 'cloudflare', company: 'Cloudflare' },
+  { slug: 'airbnb', company: 'Airbnb' },
+  { slug: 'lyft', company: 'Lyft' },
+  { slug: 'instacart', company: 'Instacart' },
+  { slug: 'reddit', company: 'Reddit' },
+  { slug: 'robinhood', company: 'Robinhood' },
+  { slug: 'block', company: 'Block' },
+  { slug: 'duolingo', company: 'Duolingo' },
+  { slug: 'mozilla', company: 'Mozilla' },
+  { slug: 'razorpaysoftwareprivatelimited', company: 'Razorpay' },
+  { slug: 'discord', company: 'Discord' },
+];
 
-async function fetchLiveHimalayasIosJobs(params: {
+const OFFICIAL_LEVER_BOARDS: ReadonlyArray<{ slug: string; company: string }> = [
+  { slug: 'cred', company: 'CRED' },
+  { slug: 'meesho', company: 'Meesho' },
+  { slug: 'paytm', company: 'Paytm' },
+  { slug: 'fampay', company: 'FamPay' },
+  { slug: 'fi', company: 'Fi Money' },
+];
+
+const OFFICIAL_ASHBY_BOARDS: ReadonlyArray<{ slug: string; company: string }> = [
+  { slug: 'perplexity', company: 'Perplexity' },
+  { slug: 'openai', company: 'OpenAI' },
+  { slug: 'linear', company: 'Linear' },
+  { slug: 'notion', company: 'Notion' },
+  { slug: 'ramp', company: 'Ramp' },
+];
+
+const OFFICIAL_SMARTRECRUITERS_BOARDS: ReadonlyArray<{ slug: string; company: string }> = [
+  { slug: 'BoschGroup', company: 'Bosch Global Software Technologies' },
+  { slug: 'Swiggy', company: 'Swiggy' },
+];
+
+async function fetchOfficialCompanyCareerIosJobs(params: {
   excludedEmployers: string[];
   maxResults: number;
+  preferredLocations?: string;
+  workMode?: string;
 }): Promise<{
   jobs: DiscoveredJobPayload[];
   sources: JobSourceCitation[];
   excludedMatches: Array<{ company: string; matchedRule: string; reason: string }>;
 }> {
-  const responses = await Promise.allSettled(
-    LIVE_HIMALAYAS_IOS_FEED_URLS.map(async (feedUrl) => {
-      const response = await fetch(feedUrl, {
-        signal: AbortSignal.timeout(6500),
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': 'PortfolioJobDiscovery/1.0',
-        },
-      });
-      if (!response.ok) {
-        throw new Error(`Feed returned HTTP ${response.status}`);
-      }
-      const data = (await response.json()) as { jobs?: RawHimalayasJobItem[] };
-      return Array.isArray(data.jobs) ? data.jobs : [];
-    })
-  );
+  const fetchGreenhouse = async (entry: { slug: string; company: string }): Promise<OfficialAtsRawItem[]> => {
+    const res = await fetch(`https://boards-api.greenhouse.io/v1/boards/${entry.slug}/jobs?content=true`, {
+      signal: AbortSignal.timeout(5500),
+      headers: { Accept: 'application/json', 'User-Agent': 'PortfolioOfficialCareers/1.0' },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      jobs?: Array<{
+        title?: string;
+        absolute_url?: string;
+        location?: { name?: string };
+        content?: string;
+      }>;
+    };
+    return (data.jobs ?? [])
+      .filter((j) => /\b(ios|swift|swiftui|uikit)\b/i.test(String(j.title || '')))
+      .map((j) => ({
+        provider: 'Greenhouse' as const,
+        companyName: entry.company,
+        roleTitle: String(j.title || ''),
+        location: String(j.location?.name || 'Remote / Global'),
+        applyUrl: String(j.absolute_url || ''),
+        sourceUrl: String(j.absolute_url || ''),
+        descriptionHtmlOrText: String(j.content || ''),
+      }));
+  };
 
-  const combinedRaw: RawHimalayasJobItem[] = [];
-  for (const settled of responses) {
-    if (settled.status === 'fulfilled') {
-      combinedRaw.push(...settled.value);
+  const fetchLever = async (entry: { slug: string; company: string }): Promise<OfficialAtsRawItem[]> => {
+    const res = await fetch(`https://api.lever.co/v0/postings/${entry.slug}?mode=json`, {
+      signal: AbortSignal.timeout(5500),
+      headers: { Accept: 'application/json', 'User-Agent': 'PortfolioOfficialCareers/1.0' },
+    });
+    if (!res.ok) return [];
+    const list = (await res.json()) as Array<{
+      text?: string;
+      hostedUrl?: string;
+      applyUrl?: string;
+      workplaceType?: string;
+      descriptionPlain?: string;
+      categories?: { location?: string };
+    }>;
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((j) => /\b(ios|swift|swiftui|uikit)\b/i.test(String(j.text || '')))
+      .map((j) => ({
+        provider: 'Lever' as const,
+        companyName: entry.company,
+        roleTitle: String(j.text || ''),
+        location: String(j.categories?.location || 'India'),
+        applyUrl: String(j.hostedUrl || j.applyUrl || ''),
+        sourceUrl: String(j.hostedUrl || j.applyUrl || ''),
+        descriptionHtmlOrText: String(j.descriptionPlain || ''),
+        workModeHint:
+          j.workplaceType === 'remote'
+            ? 'Remote'
+            : j.workplaceType === 'hybrid'
+              ? 'Hybrid'
+              : undefined,
+      }));
+  };
+
+  const fetchAshby = async (entry: { slug: string; company: string }): Promise<OfficialAtsRawItem[]> => {
+    const res = await fetch(`https://api.ashbyhq.com/posting-api/job-board/${entry.slug}`, {
+      signal: AbortSignal.timeout(5500),
+      headers: { Accept: 'application/json', 'User-Agent': 'PortfolioOfficialCareers/1.0' },
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      jobs?: Array<{
+        title?: string;
+        location?: string;
+        isRemote?: boolean;
+        jobUrl?: string;
+        applyUrl?: string;
+        descriptionPlain?: string;
+      }>;
+    };
+    return (data.jobs ?? [])
+      .filter((j) => /\b(ios|swift|swiftui|uikit)\b/i.test(String(j.title || '')))
+      .map((j) => ({
+        provider: 'Ashby' as const,
+        companyName: entry.company,
+        roleTitle: String(j.title || ''),
+        location: String(j.location || (j.isRemote ? 'Remote' : 'Global')),
+        applyUrl: String(j.jobUrl || j.applyUrl || ''),
+        sourceUrl: String(j.jobUrl || j.applyUrl || ''),
+        descriptionHtmlOrText: String(j.descriptionPlain || ''),
+        workModeHint: j.isRemote ? 'Remote' : undefined,
+      }));
+  };
+
+  const fetchSmartRecruiters = async (entry: {
+    slug: string;
+    company: string;
+  }): Promise<OfficialAtsRawItem[]> => {
+    const res = await fetch(
+      `https://api.smartrecruiters.com/v1/companies/${entry.slug}/postings?q=iOS&limit=50`,
+      {
+        signal: AbortSignal.timeout(5500),
+        headers: { Accept: 'application/json', 'User-Agent': 'PortfolioOfficialCareers/1.0' },
+      }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      content?: Array<{
+        id?: string;
+        name?: string;
+        company?: { name?: string };
+        location?: { fullLocation?: string; city?: string; country?: string; remote?: boolean; hybrid?: boolean };
+      }>;
+    };
+    return (data.content ?? [])
+      .filter((j) => /\b(ios|swift|swiftui|uikit)\b/i.test(String(j.name || '')))
+      .map((j) => {
+        const postingUrl = `https://jobs.smartrecruiters.com/${entry.slug}/${j.id}`;
+        const locStr =
+          j.location?.fullLocation ||
+          [j.location?.city, j.location?.country?.toUpperCase()].filter(Boolean).join(', ') ||
+          'India / Global';
+        return {
+          provider: 'SmartRecruiters' as const,
+          companyName: j.company?.name || entry.company,
+          roleTitle: String(j.name || ''),
+          location: locStr,
+          applyUrl: postingUrl,
+          sourceUrl: postingUrl,
+          descriptionHtmlOrText: `${j.name || ''} at ${j.company?.name || entry.company} (${locStr}).`,
+          workModeHint: j.location?.remote ? 'Remote' : j.location?.hybrid ? 'Hybrid' : 'Onsite',
+        };
+      });
+  };
+
+  const batches = await Promise.allSettled([
+    ...OFFICIAL_GREENHOUSE_BOARDS.map(fetchGreenhouse),
+    ...OFFICIAL_LEVER_BOARDS.map(fetchLever),
+    ...OFFICIAL_ASHBY_BOARDS.map(fetchAshby),
+    ...OFFICIAL_SMARTRECRUITERS_BOARDS.map(fetchSmartRecruiters),
+  ]);
+
+  const rawItems: OfficialAtsRawItem[] = [];
+  for (const batch of batches) {
+    if (batch.status === 'fulfilled') {
+      rawItems.push(...batch.value);
     }
   }
 
-  const { jobs, excludedMatches } = normalizeHimalayasJobItems(
-    combinedRaw,
-    params.excludedEmployers,
-    params.maxResults
-  );
+  const { jobs, excludedMatches } = normalizeOfficialCompanyJobItems(rawItems, params.excludedEmployers, {
+    maxResults: params.maxResults,
+    preferredLocations: params.preferredLocations,
+    workMode: params.workMode,
+  });
 
   const sources: JobSourceCitation[] = jobs
     .filter((job) => Boolean(job.sourceUrl))
     .slice(0, 8)
     .map((job) => ({
       url: job.sourceUrl,
-      title: `${job.company} — ${job.roleTitle}`,
+      title: `${job.company} — ${job.roleTitle} (${job.sourceName})`,
     }));
 
   return { jobs, sources, excludedMatches };
@@ -684,6 +841,7 @@ async function runGeminiJobDiscovery(
     targetRoles: string;
     locations: string;
     workMode: string;
+    trustedSourcesMode?: TrustedSourceMode;
     keywords: string;
     maxResults: number;
     candidateName: string;
@@ -697,20 +855,39 @@ async function runGeminiJobDiscovery(
   jobs: DiscoveredJobPayload[];
   sources: JobSourceCitation[];
   excludedMatches: Array<{ company: string; matchedRule: string; reason: string }>;
-  discoverySource: 'gemini-search' | 'live-job-feeds';
+  discoverySource: 'gemini-search' | 'official-career-portals';
   notice?: string;
 }> {
-  if (!ai) {
-    const fallback = await fetchLiveHimalayasIosJobs({
+  const trustedSourcesMode: TrustedSourceMode = params.trustedSourcesMode || 'all-trusted';
+
+  const runOfficialFallback = async (reasonNotice: string) => {
+    if (trustedSourcesMode === 'trusted-portals') {
+      return {
+        jobs: [],
+        sources: [],
+        excludedMatches: [],
+        discoverySource: 'official-career-portals' as const,
+        notice:
+          'Google Search quota (429) is required to query LinkedIn/Indeed/Naukri directly. Switch "Trusted Sources" to "All Trusted" or "Official Sites & ATS", or enable billing on your GEMINI_API_KEY.',
+      };
+    }
+    const fallback = await fetchOfficialCompanyCareerIosJobs({
       excludedEmployers: params.excludedEmployers,
       maxResults: params.maxResults,
+      preferredLocations: params.locations,
+      workMode: params.workMode,
     });
     return {
       ...fallback,
-      discoverySource: 'live-job-feeds',
-      notice:
-        'GEMINI_API_KEY is not configured — fetched live Native iOS openings from public Himalayas job feeds instead.',
+      discoverySource: 'official-career-portals' as const,
+      notice: reasonNotice,
     };
+  };
+
+  if (!ai) {
+    return runOfficialFallback(
+      'GEMINI_API_KEY is not configured — fetched Native iOS openings directly from Official Company Career Portals (Greenhouse, Lever, Ashby & SmartRecruiters).'
+    );
   }
 
   const excludedLine =
@@ -718,8 +895,15 @@ async function runGeminiJobDiscovery(
       ? `- STRICTLY EXCLUDE Current & Previous Employers (NEVER include these companies or their subsidiaries): ${params.excludedEmployers.join(', ')}`
       : '';
 
+  const trustedSourceDirective =
+    trustedSourcesMode === 'official-only'
+      ? 'ONLY return direct postings hosted on Official Company Career Websites (e.g., company.com/careers, careers.company.com) or Official Company ATS portals (greenhouse.io, lever.co, ashbyhq.com, smartrecruiters.com, myworkdayjobs.com, workable.com, darwinbox.in). Do NOT return third-party job boards.'
+      : trustedSourcesMode === 'trusted-portals'
+        ? 'ONLY return live job listings from major trusted portals: LinkedIn (linkedin.com/jobs), Indeed (in.indeed.com / indeed.com), Naukri (naukri.com), Wellfound (wellfound.com), Glassdoor (glassdoor.co.in), Instahyre (instahyre.com), or Hirist (hirist.tech).'
+        : 'ONLY return live job listings from (A) Official Company Career Websites & Official ATS portals (company.com/careers, careers.*, greenhouse.io, lever.co, ashbyhq.com, smartrecruiters.com, myworkdayjobs.com, workable.com, darwinbox.in) OR (B) Major Trusted Job Portals (linkedin.com/jobs, in.indeed.com / indeed.com, naukri.com, wellfound.com, glassdoor.co.in, instahyre.com, hirist.tech).';
+
   const prompt = [
-    `Search the live web for ${params.maxResults} real, current hiring opportunities for a Senior Native iOS Developer matching this candidate profile:`,
+    `Search the live web for ${Math.min(params.maxResults + 4, 12)} real, current hiring opportunities for a Senior Native iOS Developer matching this candidate profile:`,
     `- Candidate: ${params.candidateName} (${params.candidateRole})`,
     `- Experience: ${params.experienceSummary}`,
     `- Core Native iOS Skills: ${params.topSkills}`,
@@ -729,14 +913,15 @@ async function runGeminiJobDiscovery(
     params.workMode !== 'all' ? `- Work Mode Preference: ${params.workMode}` : '',
     excludedLine,
     '',
-    'Requirements:',
-    '1. Use Google Search to find real companies actively hiring for Native iOS / Swift / SwiftUI / UIKit / Lead iOS Engineer roles in those regions or remote.',
-    '2. STRICT ROLE FOCUS: Do NOT return Flutter-only, Dart-only, React Native, or Android-only job openings. Focus strictly on Native iOS engineering roles (Swift, SwiftUI, UIKit).',
-    '3. NEVER return any job from the excluded current/previous employers listed above.',
-    '4. For each opening, include the real official careers/job posting URL (`applyUrl`).',
-    '5. If the company publicly lists a real recruiting/careers/HR email address (e.g., careers@..., hr@..., talent@..., jobs@...) on their website or job listing, include it in `hrEmail`. NEVER fabricate or guess an email if none is publicly verifiable—leave `hrEmail` as an empty string "" when not publicly listed.',
-    '6. Return ONLY valid JSON matching this exact shape (no prose before or after):',
-    '{"jobs":[{"company":"","roleTitle":"","location":"","workMode":"Remote|Hybrid|Onsite","summary":"2 concise sentences describing the role and team","matchedSkills":["Swift","SwiftUI"],"whyGoodFit":"1 concise sentence explaining why Mahesh fits this specific company","hrEmail":"","hrContactName":"","applyUrl":"https://...","sourceName":"LinkedIn|Wellfound|Company Careers|Indeed|Naukri","salaryRange":""}]}',
+    'Strict Source & Verification Requirements:',
+    `1. TRUSTED SOURCES ONLY: ${trustedSourceDirective}`,
+    '2. NEVER return URLs from third-party job aggregators or scrapers such as himalayas.app, jooble.org, talent.com, neuvoo.com, jobrapido.com, simplyhired.com, trovit.com, adzuna.com, bebee.com, lensa.com, or careerjet.com.',
+    '3. STRICT ROLE FOCUS: Do NOT return Flutter-only, Dart-only, React Native, or Android-only job openings. Focus strictly on Native iOS engineering roles (Swift, SwiftUI, UIKit).',
+    '4. NEVER return any job from the excluded current/previous employers listed above.',
+    '5. Every job MUST include its real, verified direct `applyUrl` on the official company career site, ATS, LinkedIn, Indeed, Naukri, or Wellfound.',
+    '6. If the company publicly lists a real recruiting/careers/HR email address (e.g., careers@..., hr@..., talent@..., jobs@...) on their website or job listing, include it in `hrEmail`. NEVER fabricate or guess an email if none is publicly verifiable—leave `hrEmail` as an empty string "" when not publicly listed.',
+    '7. Return ONLY valid JSON matching this exact shape (no prose before or after):',
+    '{"jobs":[{"company":"","roleTitle":"","location":"","workMode":"Remote|Hybrid|Onsite","summary":"2 concise sentences describing the role and team","matchedSkills":["Swift","SwiftUI"],"whyGoodFit":"1 concise sentence explaining why Mahesh fits this specific company","hrEmail":"","hrContactName":"","applyUrl":"https://...","sourceName":"LinkedIn|Indeed|Naukri|Wellfound|Official Website","salaryRange":""}]}',
   ]
     .filter(Boolean)
     .join('\n');
@@ -745,31 +930,21 @@ async function runGeminiJobDiscovery(
   try {
     const result = await createInteractionWithQuotaFallback(ai, {
       system_instruction:
-        'You are a precise Native iOS technical job search assistant. Always use Google Search to find real current Native iOS (Swift/SwiftUI/UIKit) openings, strictly omit Flutter-only roles and excluded employers, and return strictly valid JSON with no markdown or commentary.',
+        'You are a precise Native iOS technical job search assistant. Always use Google Search to find real current Native iOS (Swift/SwiftUI/UIKit) openings exclusively from LinkedIn, Indeed, Naukri, Wellfound, Instahyre, Official Company Career Websites, or Official ATS portals (Greenhouse, Lever, Ashby, SmartRecruiters, Workday). Strictly reject aggregators (like himalayas.app or jooble), Flutter-only roles, and excluded employers, and return strictly valid JSON.',
       input: prompt,
       tools: [{ type: 'google_search' }],
     });
     interaction = result.interaction;
   } catch (error) {
     if (isGeminiQuotaError(error)) {
-      console.warn('Gemini Search hit 429 quota limit; switching to live Himalayas public iOS job feeds.');
-      const fallback = await fetchLiveHimalayasIosJobs({
-        excludedEmployers: params.excludedEmployers,
-        maxResults: params.maxResults,
-      });
-      if (fallback.jobs.length > 0) {
-        return {
-          ...fallback,
-          discoverySource: 'live-job-feeds',
-          notice: GEMINI_QUOTA_FALLBACK_NOTICE,
-        };
-      }
+      console.warn('Gemini Search hit 429 quota limit; switching to Official Company Career Portals.');
+      return runOfficialFallback(GEMINI_QUOTA_FALLBACK_NOTICE);
     }
     throw error;
   }
 
   const rawText = interaction.output_text || '';
-  const sources: JobSourceCitation[] = [];
+  const allSearchCitations: JobSourceCitation[] = [];
   const seenUrls = new Set<string>();
   for (const step of interaction.steps ?? []) {
     if (step.type === 'model_output') {
@@ -780,7 +955,7 @@ async function runGeminiJobDiscovery(
               const cleanUrl = sanitizeHttpUrl(ann.url);
               if (cleanUrl && !seenUrls.has(cleanUrl)) {
                 seenUrls.add(cleanUrl);
-                sources.push({ url: cleanUrl, title: ann.title });
+                allSearchCitations.push({ url: cleanUrl, title: ann.title });
               }
             }
           }
@@ -788,6 +963,10 @@ async function runGeminiJobDiscovery(
       }
     }
   }
+
+  const trustedSources = allSearchCitations.filter((src) =>
+    evaluateTrustedJobSource({ sourceUrl: src.url, mode: trustedSourcesMode }).trusted
+  );
 
   let parsed: { jobs?: Array<Record<string, unknown>> };
   try {
@@ -800,7 +979,7 @@ async function runGeminiJobDiscovery(
         preferLite: true,
         system_instruction:
           'Extract only the real job opportunities already mentioned in the provided search notes into JSON. Never invent emails or URLs not present in the notes.',
-        input: `Search Notes:\n${rawText.slice(0, 12_000)}\n\nVerified URLs:\n${sources
+        input: `Search Notes:\n${rawText.slice(0, 12_000)}\n\nVerified URLs:\n${trustedSources
           .map((s) => `${s.title || 'Source'}: ${s.url}`)
           .join('\n')}`,
         response_format: {
@@ -840,17 +1019,7 @@ async function runGeminiJobDiscovery(
       };
     } catch (structErr) {
       if (isGeminiQuotaError(structErr)) {
-        const fallback = await fetchLiveHimalayasIosJobs({
-          excludedEmployers: params.excludedEmployers,
-          maxResults: params.maxResults,
-        });
-        if (fallback.jobs.length > 0) {
-          return {
-            ...fallback,
-            discoverySource: 'live-job-feeds',
-            notice: GEMINI_QUOTA_FALLBACK_NOTICE,
-          };
-        }
+        return runOfficialFallback(GEMINI_QUOTA_FALLBACK_NOTICE);
       }
       throw structErr;
     }
@@ -858,11 +1027,20 @@ async function runGeminiJobDiscovery(
 
   const rawJobs = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
   const normalizedJobs: DiscoveredJobPayload[] = rawJobs
-    .slice(0, params.maxResults)
-    .map((item, idx) => {
+    .slice(0, 16)
+    .map((item) => {
       const candidateEmail = typeof item.hrEmail === 'string' ? item.hrEmail.trim() : '';
       const applyUrl = typeof item.applyUrl === 'string' ? sanitizeHttpUrl(item.applyUrl) : '';
-      const sourceFallback = sources[idx]?.url || sources[0]?.url || '';
+      const matchingCitation = trustedSources.find((src) => {
+        const companyToken = String(item.company || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        return (
+          companyToken.length >= 3 &&
+          (src.url.toLowerCase().includes(companyToken) ||
+            (src.title || '').toLowerCase().includes(companyToken))
+        );
+      });
+      const resolvedSourceUrl = matchingCitation?.url || applyUrl;
+
       return {
         company: String(item.company || '').trim().slice(0, 120),
         roleTitle: String(item.roleTitle || 'Senior iOS Developer').trim().slice(0, 140),
@@ -882,9 +1060,9 @@ async function runGeminiJobDiscovery(
             ? candidateEmail
             : '',
         hrContactName: String(item.hrContactName || '').trim().slice(0, 100),
-        applyUrl: applyUrl || sourceFallback,
-        sourceUrl: sourceFallback || applyUrl,
-        sourceName: String(item.sourceName || 'Web Search').trim().slice(0, 60),
+        applyUrl: applyUrl || resolvedSourceUrl,
+        sourceUrl: resolvedSourceUrl || applyUrl,
+        sourceName: String(item.sourceName || 'Verified Web Search').trim().slice(0, 60),
         salaryRange: String(item.salaryRange || '').trim().slice(0, 80),
       };
     })
@@ -892,24 +1070,62 @@ async function runGeminiJobDiscovery(
 
   const safeJobs: DiscoveredJobPayload[] = [];
   const excludedMatches: Array<{ company: string; matchedRule: string; reason: string }> = [];
+  let rejectedUntrustedCount = 0;
 
   for (const job of normalizedJobs) {
-    if (isFlutterOnlyRole(job)) {
+    if (isFlutterOnlyRole(job) || !isNativeIosRoleMatch(job)) {
       continue;
     }
-    const exclusion = checkCompanyExclusion(job, params.excludedEmployers);
+
+    const sourceCheck = evaluateTrustedJobSource({
+      company: job.company,
+      applyUrl: job.applyUrl,
+      sourceUrl: job.sourceUrl,
+      sourceName: job.sourceName,
+      mode: trustedSourcesMode,
+    });
+    if (!sourceCheck.trusted) {
+      rejectedUntrustedCount += 1;
+      continue;
+    }
+
+    const verifiedJob: DiscoveredJobPayload = {
+      ...job,
+      applyUrl: sourceCheck.verifiedUrl,
+      sourceUrl: sanitizeHttpUrl(job.sourceUrl) || sourceCheck.verifiedUrl,
+      sourceName: sourceCheck.canonicalSource,
+    };
+
+    const exclusion = checkCompanyExclusion(verifiedJob, params.excludedEmployers);
     if (exclusion.excluded) {
       excludedMatches.push({
-        company: job.company,
-        matchedRule: exclusion.matchedRule || job.company,
+        company: verifiedJob.company,
+        matchedRule: exclusion.matchedRule || verifiedJob.company,
         reason: exclusion.reason || 'Matched excluded employer',
       });
       continue;
     }
-    safeJobs.push(job);
+
+    safeJobs.push(verifiedJob);
+    if (safeJobs.length >= params.maxResults) {
+      break;
+    }
   }
 
-  return { jobs: safeJobs, sources, excludedMatches, discoverySource: 'gemini-search' };
+  const notice =
+    safeJobs.length === 0 && rejectedUntrustedCount > 0
+      ? `Filtered out ${rejectedUntrustedCount} listing(s) from unverified aggregators. Try broadening Locations or Trusted Sources.`
+      : rejectedUntrustedCount > 0
+        ? `Verified ${safeJobs.length} trusted source listing(s) and filtered out ${rejectedUntrustedCount} unverified aggregator link(s).`
+        : undefined;
+
+  return {
+    jobs: safeJobs,
+    sources: trustedSources,
+    excludedMatches,
+    discoverySource: 'gemini-search',
+    notice,
+  };
 }
 
 async function generateTailoredEmailDraft(
@@ -1224,6 +1440,7 @@ async function createApp() {
         targetRoles?: string;
         locations?: string;
         workMode?: string;
+        trustedSourcesMode?: TrustedSourceMode;
         keywords?: string;
         maxResults?: number;
         candidateName?: string;
@@ -1237,6 +1454,10 @@ async function createApp() {
       const targetRoles = String(body.targetRoles || DEFAULT_IOS_TARGET_ROLES).slice(0, 300);
       const locations = String(body.locations || 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India').slice(0, 300);
       const workMode = String(body.workMode || 'all').slice(0, 40);
+      const trustedSourcesMode: TrustedSourceMode =
+        body.trustedSourcesMode === 'official-only' || body.trustedSourcesMode === 'trusted-portals'
+          ? body.trustedSourcesMode
+          : 'all-trusted';
       const keywords = String(body.keywords || DEFAULT_IOS_KEYWORDS).slice(0, 400);
       const maxResults = Math.min(Math.max(Number(body.maxResults) || 6, 3), 10);
       const topSkills = Array.isArray(body.topSkills)
@@ -1254,6 +1475,7 @@ async function createApp() {
         targetRoles,
         locations,
         workMode,
+        trustedSourcesMode,
         keywords,
         maxResults,
         candidateName: body.candidateName || 'Mahesh Giri',
@@ -1278,7 +1500,7 @@ async function createApp() {
       console.error('Job discovery error:', error);
       const status = isGeminiQuotaError(error) ? 429 : 502;
       const message = isGeminiQuotaError(error)
-        ? 'Gemini API quota exceeded (429) and live fallback feeds returned no results right now. Check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).'
+        ? 'Gemini API quota exceeded (429) and official career portals returned no matching roles right now. Check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).'
         : error instanceof Error
           ? error.message
           : 'Unable to discover jobs right now.';
@@ -1490,6 +1712,7 @@ async function createApp() {
         targetRoles?: string;
         locations?: string;
         workMode?: string;
+        trustedSourcesMode?: TrustedSourceMode;
         keywords?: string;
         emailTone?: string;
         noticePeriod?: string;
@@ -1520,6 +1743,10 @@ async function createApp() {
         body.locations || 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India'
       ).slice(0, 300);
       const workMode = String(body.workMode || 'all').slice(0, 40);
+      const trustedSourcesMode: TrustedSourceMode =
+        body.trustedSourcesMode === 'official-only' || body.trustedSourcesMode === 'trusted-portals'
+          ? body.trustedSourcesMode
+          : 'all-trusted';
       const keywords = String(body.keywords || DEFAULT_IOS_KEYWORDS).slice(0, 400);
       const emailTone = String(body.emailTone || 'concise-executive').slice(0, 40);
       const noticePeriod = String(body.noticePeriod || 'Immediate / Negotiable').slice(0, 80);
@@ -1583,6 +1810,7 @@ async function createApp() {
         targetRoles,
         locations,
         workMode,
+        trustedSourcesMode,
         keywords,
         maxResults,
         candidateName,
@@ -1613,8 +1841,8 @@ async function createApp() {
       let aiDraftingQuotaHit = false;
       const newlySentEmails: string[] = [];
       const newlyAppliedKeys: string[] = [];
-      const sentRecords: Array<{ company: string; roleTitle: string; hrEmail: string; subject: string }> = [];
-      const manualFollowUps: Array<{ company: string; roleTitle: string; applyUrl: string }> = [];
+      const sentRecords: Array<{ company: string; roleTitle: string; hrEmail: string; subject: string; sourceName: string }> = [];
+      const manualFollowUps: Array<{ company: string; roleTitle: string; applyUrl: string; sourceName: string }> = [];
 
       const processedJobs: StoredScheduledJob[] = [];
 
@@ -1684,6 +1912,7 @@ async function createApp() {
             company: job.company,
             roleTitle: job.roleTitle,
             applyUrl: job.applyUrl || job.sourceUrl,
+            sourceName: job.sourceName || 'Official Site',
           });
           processedJobs.push({
             ...job,
@@ -1777,6 +2006,7 @@ async function createApp() {
             roleTitle: job.roleTitle,
             hrEmail: job.hrEmail.trim(),
             subject: draft.subject,
+            sourceName: job.sourceName || 'Official Site',
           });
           processedJobs.push({
             ...job,
@@ -1837,7 +2067,7 @@ async function createApp() {
               ? [
                   'AUTO-SENT APPLICATIONS:',
                   ...sentRecords.map(
-                    (r, i) => `${i + 1}. ${r.company} — ${r.roleTitle}\n   To: ${r.hrEmail}\n   Subject: ${r.subject}`
+                    (r, i) => `${i + 1}. ${r.company} — ${r.roleTitle} (${r.sourceName})\n   To: ${r.hrEmail}\n   Subject: ${r.subject}`
                   ),
                   '',
                 ]
@@ -1846,7 +2076,7 @@ async function createApp() {
               ? [
                   'DIRECT APPLY LINKS (No Public HR Email Listed):',
                   ...manualFollowUps.map(
-                    (m, i) => `${i + 1}. ${m.company} — ${m.roleTitle}\n   Apply: ${m.applyUrl || 'Search on careers page'}`
+                    (m, i) => `${i + 1}. ${m.company} — ${m.roleTitle} (${m.sourceName})\n   Apply: ${m.applyUrl || 'Search on careers page'}`
                   ),
                   '',
                 ]
@@ -1918,7 +2148,7 @@ async function createApp() {
       console.error('Scheduled job run failed:', error);
       const isQuota = isGeminiQuotaError(error);
       const message = isQuota
-        ? 'Gemini API quota exceeded (429) and fallback job feeds returned no results right now. Check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).'
+        ? 'Gemini API quota exceeded (429) and official career portals returned no matching roles right now. Check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).'
         : error instanceof Error
           ? error.message
           : 'Scheduled job automation run failed.';

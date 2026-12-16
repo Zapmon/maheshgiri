@@ -47,6 +47,7 @@ import {
   type JobSourceCitation,
   type SchedulerHistorySnapshot,
   type SchedulerRunSummary,
+  type TrustedSourceMode,
   type WorkModeFilter,
 } from '../../utils/jobAutomation';
 import {
@@ -101,6 +102,12 @@ const EMAIL_TONE_OPTIONS: { id: EmailTone; label: string }[] = [
   { id: 'concise-executive', label: 'Executive' },
   { id: 'technical-depth', label: 'Technical' },
   { id: 'startup-direct', label: 'Direct' },
+];
+
+const TRUSTED_SOURCE_OPTIONS: { id: TrustedSourceMode; label: string }[] = [
+  { id: 'all-trusted', label: 'Official + Portals' },
+  { id: 'official-only', label: 'Official Sites / ATS' },
+  { id: 'trusted-portals', label: 'LinkedIn / Indeed / Naukri' },
 ];
 
 type QueueFilter = 'all' | 'ready' | 'sent' | 'interviews' | 'archived';
@@ -494,7 +501,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           `Gemini AI Email Drafting is active (${payload.textModel || 'gemini-3.5-flash-lite'}), but Google Search Grounding hit quota: ${payload.searchError || '429 Quota Exceeded'}`
         );
         onNotify(
-          'Gemini Text AI works, but Google Search hit 429 quota (live Himalayas job feed fallback stays active).'
+          'Gemini Text AI works, but Google Search hit 429 quota (Official Company Career Portals fallback stays active).'
         );
       }
     } catch (error) {
@@ -530,6 +537,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           targetRoles: store.preferences.targetRoles,
           locations: store.preferences.locations,
           workMode: store.preferences.workMode,
+          trustedSourcesMode: store.preferences.trustedSourcesMode,
           keywords: store.preferences.keywords,
           maxResults: store.preferences.maxResults,
           candidateName: content.profile.name,
@@ -545,7 +553,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         jobs?: Array<Partial<JobOpportunity>>;
         sources?: JobSourceCitation[];
         excludedCount?: number;
-        discoverySource?: 'gemini-search' | 'live-job-feeds';
+        discoverySource?: 'gemini-search' | 'official-career-portals' | 'live-job-feeds';
         notice?: string | null;
         error?: string;
       }>(response);
@@ -610,7 +618,10 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           ? ` (${payload.excludedCount} current/previous employer listing blocked)`
           : '';
       const sourceNote =
-        payload.discoverySource === 'live-job-feeds' ? ' via live public iOS feeds' : '';
+        payload.discoverySource === 'official-career-portals' ||
+        payload.discoverySource === 'live-job-feeds'
+          ? ' from official company career portals'
+          : ' from verified trusted sources';
       onNotify(
         createdJobs.length > 0
           ? `Found ${createdJobs.length} matching Native iOS opening${createdJobs.length === 1 ? '' : 's'}${sourceNote} and drafted tailored HR emails${blockedNote}.`
@@ -660,6 +671,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           targetRoles: store.preferences.targetRoles,
           locations: store.preferences.locations,
           workMode: store.preferences.workMode,
+          trustedSourcesMode: store.preferences.trustedSourcesMode,
           keywords: store.preferences.keywords,
           emailTone: store.preferences.emailTone,
           noticePeriod: store.preferences.noticePeriod,
@@ -1195,10 +1207,10 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               Find matching Native iOS roles and send tailored HR applications
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-              Searches live Native iOS openings matched to {content.profile.name}&rsquo;s 6+ years of
-              Swift, SwiftUI, UIKit, Core Bluetooth (BLE), IoT, and App Store experience (excluding
-              Flutter-only roles), then drafts concise HR emails ready for review and dispatch with
-              your Resume PDF.
+              Searches verified trusted sources only — official company career websites &amp; ATS
+              portals (Greenhouse, Lever, Ashby, SmartRecruiters, Workday) plus LinkedIn, Indeed,
+              Naukri, and Wellfound — matched to {content.profile.name}&rsquo;s 6+ years of Native
+              iOS experience (excluding Flutter-only roles and third-party scrapers).
             </p>
           </div>
 
@@ -1374,7 +1386,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
             />
           </div>
 
-          <div className="lg:col-span-5 flex flex-wrap items-center gap-3 pt-1">
+          <div className="lg:col-span-4 flex flex-wrap items-center gap-3 pt-1">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Work Mode
             </span>
@@ -1409,17 +1421,17 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
             </div>
           </div>
 
-          <div className="lg:col-span-5 flex flex-wrap items-center gap-3 pt-1">
+          <div className="lg:col-span-6 flex flex-wrap items-center gap-3 pt-1">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Email Tone
+              Trusted Sources
             </span>
             <div
               role="group"
-              aria-label="Outreach email tone"
-              className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+              aria-label="Trusted job sources filter"
+              className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
             >
-              {EMAIL_TONE_OPTIONS.map((opt) => {
-                const active = store.preferences.emailTone === opt.id;
+              {TRUSTED_SOURCE_OPTIONS.map((opt) => {
+                const active = (store.preferences.trustedSourcesMode || 'all-trusted') === opt.id;
                 return (
                   <button
                     key={opt.id}
@@ -1428,7 +1440,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                     onClick={() =>
                       setStore((prev) => ({
                         ...prev,
-                        preferences: { ...prev.preferences, emailTone: opt.id },
+                        preferences: { ...prev.preferences, trustedSourcesMode: opt.id },
                       }))
                     }
                     className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
@@ -1469,6 +1481,41 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Export</span>
             </button>
+          </div>
+
+          <div className="md:col-span-2 lg:col-span-12 flex flex-wrap items-center gap-3 pt-1">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Email Tone
+            </span>
+            <div
+              role="group"
+              aria-label="Outreach email tone"
+              className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+            >
+              {EMAIL_TONE_OPTIONS.map((opt) => {
+                const active = store.preferences.emailTone === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setStore((prev) => ({
+                        ...prev,
+                        preferences: { ...prev.preferences, emailTone: opt.id },
+                      }))
+                    }
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-white dark:bg-[#1A2333] text-slate-950 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>
@@ -1694,13 +1741,14 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                 Last {store.lastSchedulerRun.dryRun ? 'Dry Run' : 'Auto-Scheduler Run'}:
               </strong>{' '}
               {new Date(store.lastSchedulerRun.runAt).toLocaleString()}
-              {store.lastSchedulerRun.discoverySource === 'live-job-feeds' ? (
+              {store.lastSchedulerRun.discoverySource === 'official-career-portals' ||
+              store.lastSchedulerRun.discoverySource === 'live-job-feeds' ? (
                 <span className="ml-2 text-amber-700 dark:text-amber-400 font-medium">
-                  · Live Public Feeds (Gemini 429 fallback)
+                  · Official Company Career Portals (Gemini 429 fallback)
                 </span>
               ) : store.lastSchedulerRun.discoverySource === 'gemini-search' ? (
                 <span className="ml-2 text-emerald-700 dark:text-emerald-400 font-medium">
-                  · Gemini Google Search
+                  · Trusted Portals &amp; Official Sites (Gemini Search)
                 </span>
               ) : null}
             </span>
@@ -2116,9 +2164,10 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                         </p>
 
                         <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {job.sourceName ? `${job.sourceName} · ` : ''}
                           {job.location}
                           {' · '}
-                          {hasValidEmail ? job.hrEmail : 'Add HR email to dispatch'}
+                          {hasValidEmail ? job.hrEmail : 'Portal / HR email'}
                         </p>
                       </button>
                     </div>
@@ -2159,6 +2208,14 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                         <span>{selectedJob.workMode}</span>
                       </>
                     )}
+                    {selectedJob.sourceName && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                          {selectedJob.sourceName}
+                        </span>
+                      </>
+                    )}
                     {selectedJob.salaryRange && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -2192,7 +2249,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                       rel="noopener noreferrer"
                       className={ADMIN_SECONDARY_BTN_CLASS}
                     >
-                      <span>Careers Page</span>
+                      <span>{selectedJob.sourceName || 'Careers Page'}</span>
                       <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
                     </a>
                   )}

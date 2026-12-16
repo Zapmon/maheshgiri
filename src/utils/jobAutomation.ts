@@ -10,6 +10,7 @@ export type JobOutreachStatus =
 
 export type WorkModeFilter = 'all' | 'remote' | 'hybrid' | 'onsite';
 export type EmailTone = 'concise-executive' | 'technical-depth' | 'startup-direct';
+export type TrustedSourceMode = 'all-trusted' | 'official-only' | 'trusted-portals';
 
 export interface JobSourceCitation {
   url: string;
@@ -46,6 +47,7 @@ export interface JobSearchPreferences {
   targetRoles: string;
   locations: string;
   workMode: WorkModeFilter;
+  trustedSourcesMode: TrustedSourceMode;
   keywords: string;
   emailTone: EmailTone;
   portfolioUrl: string;
@@ -69,7 +71,7 @@ export interface SchedulerRunSummary {
   skippedDuplicateCount: number;
   failedSendCount: number;
   summaryEmailSent: boolean;
-  discoverySource?: 'gemini-search' | 'live-job-feeds';
+  discoverySource?: 'gemini-search' | 'official-career-portals' | 'live-job-feeds';
   notice?: string;
 }
 
@@ -403,7 +405,200 @@ export function isGeminiQuotaError(error: unknown): boolean {
 }
 
 export const GEMINI_QUOTA_FALLBACK_NOTICE =
-  'Gemini API quota reached (429) on the current API key — automatically switched to live public Native iOS job feeds and executive templates so your pipeline keeps running. To restore Google Search + AI-tailored drafts, check quota or select a billing-enabled GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).';
+  'Gemini Google Search quota reached (429) on the current API key — automatically queried verified Official Company Career Portals (Greenhouse, Lever, Ashby & SmartRecruiters) instead. To search LinkedIn, Indeed, and Naukri live too, enable billing on your GEMINI_API_KEY in Settings -> Secrets (aistudio.google.com/rate-limit).';
+
+export const TRUSTED_JOB_PORTAL_LABELS: ReadonlyArray<{ domain: string; label: string }> = [
+  { domain: 'linkedin.com', label: 'LinkedIn' },
+  { domain: 'indeed.com', label: 'Indeed' },
+  { domain: 'naukri.com', label: 'Naukri' },
+  { domain: 'wellfound.com', label: 'Wellfound' },
+  { domain: 'glassdoor.com', label: 'Glassdoor' },
+  { domain: 'glassdoor.co.in', label: 'Glassdoor' },
+  { domain: 'instahyre.com', label: 'Instahyre' },
+  { domain: 'hirist.tech', label: 'Hirist' },
+  { domain: 'cutshort.io', label: 'Cutshort' },
+  { domain: 'foundit.in', label: 'Foundit' },
+  { domain: 'iimjobs.com', label: 'IIMJobs' },
+  { domain: 'builtin.com', label: 'BuiltIn' },
+  { domain: 'dice.com', label: 'Dice' },
+];
+
+export const OFFICIAL_ATS_LABELS: ReadonlyArray<{ domain: string; label: string }> = [
+  { domain: 'greenhouse.io', label: 'Official Careers (Greenhouse)' },
+  { domain: 'lever.co', label: 'Official Careers (Lever)' },
+  { domain: 'ashbyhq.com', label: 'Official Careers (Ashby)' },
+  { domain: 'smartrecruiters.com', label: 'Official Careers (SmartRecruiters)' },
+  { domain: 'myworkdayjobs.com', label: 'Official Careers (Workday)' },
+  { domain: 'workable.com', label: 'Official Careers (Workable)' },
+  { domain: 'darwinbox.in', label: 'Official Careers (Darwinbox)' },
+  { domain: 'bamboohr.com', label: 'Official Careers (BambooHR)' },
+  { domain: 'icims.com', label: 'Official Careers (iCIMS)' },
+  { domain: 'jobvite.com', label: 'Official Careers (Jobvite)' },
+  { domain: 'keka.com', label: 'Official Careers (Keka)' },
+  { domain: 'zohorecruit.com', label: 'Official Careers (Zoho Recruit)' },
+  { domain: 'rippling.com', label: 'Official Careers (Rippling)' },
+  { domain: 'careerpuck.com', label: 'Official Careers' },
+];
+
+const UNTRUSTED_OR_NON_JOB_DOMAINS = [
+  'himalayas.app',
+  'jooble.org',
+  'jobrapido.com',
+  'talent.com',
+  'neuvoo.com',
+  'simplyhired.com',
+  'simplyhired.co.in',
+  'trovit.com',
+  'trovit.co.in',
+  'bebee.com',
+  'expertini.com',
+  'lensa.com',
+  'jobisjob.com',
+  'careerjet.com',
+  'careerjet.co.in',
+  'adzuna.com',
+  'adzuna.in',
+  'zippia.com',
+  'jora.com',
+  'whatjobs.com',
+  'remotive.com',
+  'remoteok.com',
+  'workingnomads.com',
+  'remotewoman.com',
+  'flexjobs.com',
+  'medium.com',
+  'quora.com',
+  'youtube.com',
+  'reddit.com',
+  'wikipedia.org',
+  'facebook.com',
+  'instagram.com',
+  'twitter.com',
+  'x.com',
+  'pinterest.com',
+] as const;
+
+function hostMatchesDomain(hostname: string, domain: string): boolean {
+  return hostname === domain || hostname.endsWith(`.${domain}`);
+}
+
+export function evaluateTrustedJobSource(input: {
+  company?: string;
+  applyUrl?: string;
+  sourceUrl?: string;
+  sourceName?: string;
+  mode?: TrustedSourceMode;
+}): {
+  trusted: boolean;
+  tier: 'official-website' | 'trusted-portal' | 'rejected';
+  canonicalSource: string;
+  verifiedUrl: string;
+  reason: string;
+} {
+  const mode: TrustedSourceMode = input.mode || 'all-trusted';
+  const candidateUrls = [input.applyUrl || '', input.sourceUrl || '']
+    .map((u) => sanitizeHttpUrl(u))
+    .filter(Boolean);
+
+  if (candidateUrls.length === 0) {
+    return {
+      trusted: false,
+      tier: 'rejected',
+      canonicalSource: '',
+      verifiedUrl: '',
+      reason: 'Missing valid HTTP(S) job or official careers URL.',
+    };
+  }
+
+  let firstRejectionReason = 'URL is not from an official company website or a trusted job portal.';
+
+  for (const urlStr of candidateUrls) {
+    let parsed: URL;
+    try {
+      parsed = new URL(urlStr);
+    } catch {
+      continue;
+    }
+
+    const hostname = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const pathname = parsed.pathname.toLowerCase();
+
+    if (UNTRUSTED_OR_NON_JOB_DOMAINS.some((blocked) => hostMatchesDomain(hostname, blocked))) {
+      firstRejectionReason = `Rejected untrusted aggregator/non-job source (${hostname}).`;
+      continue;
+    }
+
+    const atsMatch = OFFICIAL_ATS_LABELS.find((entry) => hostMatchesDomain(hostname, entry.domain));
+    if (atsMatch) {
+      if (mode === 'trusted-portals') {
+        firstRejectionReason = `Official ATS URL (${hostname}) skipped while "Trusted Job Portals Only" filter is active.`;
+        continue;
+      }
+      return {
+        trusted: true,
+        tier: 'official-website',
+        canonicalSource: atsMatch.label,
+        verifiedUrl: urlStr,
+        reason: `Verified official company ATS (${atsMatch.label}).`,
+      };
+    }
+
+    const portalMatch = TRUSTED_JOB_PORTAL_LABELS.find((entry) =>
+      hostMatchesDomain(hostname, entry.domain)
+    );
+    if (portalMatch) {
+      if (mode === 'official-only') {
+        firstRejectionReason = `Job portal URL (${portalMatch.label}) skipped while "Official Websites & ATS Only" filter is active.`;
+        continue;
+      }
+      return {
+        trusted: true,
+        tier: 'trusted-portal',
+        canonicalSource: portalMatch.label,
+        verifiedUrl: urlStr,
+        reason: `Verified trusted job portal (${portalMatch.label}).`,
+      };
+    }
+
+    const isOfficialCareerHost =
+      /^(careers|jobs|talent|recruiting|work)\./i.test(hostname) ||
+      /\.(careers|jobs)$/i.test(hostname);
+    const hasCareerPath =
+      /\/(career|careers|jobs|job|positions|position|openings|opening|hiring|join-us|join)\b/i.test(
+        pathname
+      ) || parsed.search.toLowerCase().includes('gh_jid=');
+
+    const companyKeys = input.company ? extractCompanyCoreKey(input.company) : null;
+    const hostCompact = hostname.replace(/[^a-z0-9]/g, '');
+    const matchesCompanyDomain = Boolean(
+      companyKeys?.core && companyKeys.core.length >= 3 && hostCompact.includes(companyKeys.core)
+    );
+
+    if (isOfficialCareerHost || hasCareerPath || matchesCompanyDomain) {
+      if (mode === 'trusted-portals') {
+        firstRejectionReason = `Official website URL (${hostname}) skipped while "Trusted Job Portals Only" filter is active.`;
+        continue;
+      }
+      return {
+        trusted: true,
+        tier: 'official-website',
+        canonicalSource: 'Official Website',
+        verifiedUrl: urlStr,
+        reason: `Verified official company careers site (${hostname}).`,
+      };
+    }
+
+    firstRejectionReason = `Unverified external domain (${hostname}) is neither an official career site nor an approved job portal.`;
+  }
+
+  return {
+    trusted: false,
+    tier: 'rejected',
+    canonicalSource: '',
+    verifiedUrl: '',
+    reason: firstRejectionReason,
+  };
+}
 
 export function stripHtmlToText(raw: string, maxLength = 500): string {
   return raw
@@ -433,7 +628,9 @@ export function extractPublicRecruitingEmailFromText(text: string): string {
       /^(no-?reply|donotreply|support|privacy|legal|security|abuse|admin|sales|info|hello|press|media)@/i.test(
         lower
       ) ||
-      /(example\.com|test\.com|sentry\.io|himalayas\.app)$/i.test(lower)
+      /(example\.com|test\.com|sentry\.io|greenhouse\.io|lever\.co|ashbyhq\.com|smartrecruiters\.com)$/i.test(
+        lower
+      )
     ) {
       continue;
     }
@@ -446,18 +643,15 @@ export function extractPublicRecruitingEmailFromText(text: string): string {
   return preferred[0] || secondary[0] || '';
 }
 
-export interface RawHimalayasJobItem {
-  title?: string;
-  companyName?: string;
-  excerpt?: string;
-  description?: string;
-  locationRestrictions?: string[];
-  applicationLink?: string;
-  guid?: string;
-  minSalary?: number | null;
-  maxSalary?: number | null;
-  currency?: string | null;
-  categories?: string[];
+export interface OfficialAtsRawItem {
+  provider: 'Greenhouse' | 'Lever' | 'Ashby' | 'SmartRecruiters';
+  companyName: string;
+  roleTitle: string;
+  location: string;
+  applyUrl: string;
+  sourceUrl?: string;
+  descriptionHtmlOrText?: string;
+  workModeHint?: string;
 }
 
 export interface NormalizedFeedJob {
@@ -490,25 +684,74 @@ const IOS_SKILL_MATCHERS: Array<{ label: string; regex: RegExp }> = [
   { label: 'CI/CD', regex: /\b(fastlane|ci\/cd|xcode\s*cloud)\b/i },
 ];
 
-export function normalizeHimalayasJobItems(
-  rawItems: RawHimalayasJobItem[],
+function scorePreferredLocationFit(
+  jobLocation: string,
+  preferredLocations: string,
+  workMode: string
+): { score: number; matchesRegion: boolean; detectedWorkMode: string } {
+  const locLower = jobLocation.toLowerCase();
+  const isRemote = /\b(remote|worldwide|anywhere|work from home|distributed)\b/i.test(locLower);
+  const isHybrid = /\bhybrid\b/i.test(locLower);
+  const detectedWorkMode = isRemote ? 'Remote' : isHybrid ? 'Hybrid' : 'Onsite';
+
+  if (workMode === 'remote' && !isRemote) {
+    return { score: -10, matchesRegion: false, detectedWorkMode };
+  }
+  if (workMode === 'hybrid' && !isHybrid) {
+    return { score: -5, matchesRegion: false, detectedWorkMode };
+  }
+
+  const indiaKeywords =
+    /\b(india|mohali|chandigarh|bengaluru|bangalore|gurugram|gurgaon|noida|delhi|ncr|pune|hyderabad|mumbai|chennai|coimbatore|apac)\b/i;
+  const isIndia = indiaKeywords.test(locLower);
+  const isGlobalRemote =
+    isRemote && !/\b(usa|united states|us only|canada|uk|germany|eu only|europe)\b/i.test(locLower);
+
+  const prefTokens = preferredLocations
+    .split(/[,;/]+/)
+    .map((t) => t.trim().toLowerCase())
+    .filter((t) => t.length >= 3);
+  const tokenHits = prefTokens.filter((token) => locLower.includes(token)).length;
+
+  let score = 0;
+  if (isIndia) score += 15;
+  if (isGlobalRemote) score += 10;
+  score += tokenHits * 6;
+  if (isRemote && score === 0) score += 2;
+
+  const matchesRegion = isIndia || isGlobalRemote || tokenHits > 0 || !locLower;
+  return { score, matchesRegion, detectedWorkMode };
+}
+
+export function normalizeOfficialCompanyJobItems(
+  rawItems: OfficialAtsRawItem[],
   excludedEmployers: string[],
-  maxResults = 6
+  options: {
+    maxResults?: number;
+    preferredLocations?: string;
+    workMode?: string;
+  } = {}
 ): {
   jobs: NormalizedFeedJob[];
   excludedMatches: Array<{ company: string; matchedRule: string; reason: string }>;
 } {
+  const maxResults = options.maxResults ?? 6;
+  const preferredLocations = options.preferredLocations || 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India';
+  const workMode = options.workMode || 'all';
   const seenKeys = new Set<string>();
   const candidates: Array<{ job: NormalizedFeedJob; priority: number }> = [];
   const excludedMatches: Array<{ company: string; matchedRule: string; reason: string }> = [];
 
   for (const item of rawItems) {
     const company = String(item.companyName || '').trim().slice(0, 120);
-    const roleTitle = String(item.title || '').trim().slice(0, 140);
+    const roleTitle = String(item.roleTitle || '').trim().slice(0, 140);
     if (!company || !roleTitle) continue;
+    if (/\bintern\b|\binternship\b|\btrainee\b/i.test(roleTitle)) {
+      continue;
+    }
 
-    const cleanExcerpt = stripHtmlToText(item.excerpt || item.description || '', 550);
-    if (!isNativeIosRoleMatch({ roleTitle, summary: cleanExcerpt })) {
+    const cleanSummary = stripHtmlToText(item.descriptionHtmlOrText || '', 550);
+    if (!isNativeIosRoleMatch({ roleTitle, summary: cleanSummary })) {
       continue;
     }
 
@@ -516,25 +759,24 @@ export function normalizeHimalayasJobItems(
     if (seenKeys.has(dedupeKey)) continue;
     seenKeys.add(dedupeKey);
 
-    const locations = Array.isArray(item.locationRestrictions)
-      ? item.locationRestrictions.filter((l): l is string => typeof l === 'string' && l.trim().length > 0)
-      : [];
-    const isIndia = locations.some((l) => /\bindia\b/i.test(l)) || /\bindia\b/i.test(roleTitle);
-    const isWorldwide = locations.length === 0 || locations.some((l) => /worldwide|anywhere|global/i.test(l));
-    const locationLabel =
-      locations.length === 0
-        ? 'Remote (Worldwide)'
-        : locations.length <= 3
-          ? `Remote (${locations.join(', ')})`
-          : `Remote (${locations.slice(0, 2).join(', ')} +${locations.length - 2} more)`;
+    const applyUrl = sanitizeHttpUrl(String(item.applyUrl || ''));
+    const sourceUrl = sanitizeHttpUrl(String(item.sourceUrl || item.applyUrl || ''));
+    const sourceCheck = evaluateTrustedJobSource({
+      company,
+      applyUrl,
+      sourceUrl,
+      sourceName: `Official Careers (${item.provider})`,
+      mode: 'official-only',
+    });
+    if (!sourceCheck.trusted) {
+      continue;
+    }
 
-    const applyUrl = sanitizeHttpUrl(String(item.applicationLink || item.guid || ''));
-    const sourceUrl = sanitizeHttpUrl(String(item.guid || item.applicationLink || ''));
-    const fullTextForScan = `${roleTitle} ${cleanExcerpt} ${stripHtmlToText(item.description || '', 2500)}`;
+    const fullTextForScan = `${roleTitle} ${stripHtmlToText(item.descriptionHtmlOrText || '', 2500)}`;
     const hrEmail = extractPublicRecruitingEmailFromText(fullTextForScan);
 
     const exclusion = checkCompanyExclusion(
-      { company, hrEmail, applyUrl, sourceUrl },
+      { company, hrEmail, applyUrl: sourceCheck.verifiedUrl, sourceUrl },
       excludedEmployers
     );
     if (exclusion.excluded) {
@@ -546,6 +788,12 @@ export function normalizeHimalayasJobItems(
       continue;
     }
 
+    const locationLabel = String(item.location || 'India / Remote').trim().slice(0, 120);
+    const regionFit = scorePreferredLocationFit(locationLabel, preferredLocations, workMode);
+    if (!regionFit.matchesRegion && workMode === 'remote') {
+      continue;
+    }
+
     const matchedSkills = IOS_SKILL_MATCHERS.filter((m) => m.regex.test(fullTextForScan))
       .map((m) => m.label)
       .slice(0, 6);
@@ -553,19 +801,11 @@ export function normalizeHimalayasJobItems(
       matchedSkills.push('Swift', 'SwiftUI', 'UIKit', 'iOS');
     }
 
-    const salaryRange =
-      typeof item.minSalary === 'number' && item.minSalary > 0
-        ? `${item.currency || 'USD'} ${item.minSalary.toLocaleString()}${
-            typeof item.maxSalary === 'number' && item.maxSalary > item.minSalary
-              ? `–${item.maxSalary.toLocaleString()}`
-              : '+'
-          }`
-        : '';
-
     const priority =
-      (isIndia ? 10 : isWorldwide ? 7 : 3) +
-      (/\b(senior|lead|staff|principal)\b/i.test(roleTitle) ? 4 : 0) +
-      (hrEmail ? 5 : 0);
+      regionFit.score +
+      (/\b(senior|lead|staff|principal)\b/i.test(roleTitle) ? 5 : 0) +
+      (hrEmail ? 6 : 0) +
+      (/\bios\b/i.test(roleTitle) && !/\bandroid\b/i.test(roleTitle) ? 4 : 0);
 
     candidates.push({
       priority,
@@ -573,18 +813,18 @@ export function normalizeHimalayasJobItems(
         company,
         roleTitle,
         location: locationLabel,
-        workMode: 'Remote',
+        workMode: item.workModeHint || regionFit.detectedWorkMode,
         summary:
-          cleanExcerpt ||
-          `Live Native iOS opening for ${roleTitle} at ${company} (${locationLabel}).`,
+          cleanSummary ||
+          `Official ${item.provider} career opening for ${roleTitle} at ${company} (${locationLabel}).`,
         matchedSkills,
         whyGoodFit: `Matches Mahesh's 6+ years of production native iOS (${matchedSkills.slice(0, 3).join(', ')}) and 7 live Apple App Store releases.`,
         hrEmail,
         hrContactName: '',
-        applyUrl,
-        sourceUrl: sourceUrl || applyUrl,
-        sourceName: 'Himalayas Live Feed',
-        salaryRange,
+        applyUrl: sourceCheck.verifiedUrl,
+        sourceUrl: sourceUrl || sourceCheck.verifiedUrl,
+        sourceName: sourceCheck.canonicalSource,
+        salaryRange: '',
       },
     });
   }
@@ -674,6 +914,7 @@ export function getDefaultJobSearchPreferences(): JobSearchPreferences {
     targetRoles: DEFAULT_IOS_TARGET_ROLES,
     locations: 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India',
     workMode: 'all',
+    trustedSourcesMode: 'all-trusted',
     keywords: DEFAULT_IOS_KEYWORDS,
     emailTone: 'concise-executive',
     portfolioUrl: resolveSafePublicPortfolioUrl(browserUrl),
@@ -961,6 +1202,11 @@ export function parseImportedJobAutomationStore(
       mergedPrefs.keywords = DEFAULT_IOS_KEYWORDS;
     }
     mergedPrefs.portfolioUrl = resolveSafePublicPortfolioUrl(mergedPrefs.portfolioUrl);
+    mergedPrefs.trustedSourcesMode =
+      mergedPrefs.trustedSourcesMode === 'official-only' ||
+      mergedPrefs.trustedSourcesMode === 'trusted-portals'
+        ? mergedPrefs.trustedSourcesMode
+        : 'all-trusted';
     mergedPrefs.maxAutoSendsPerRun = Math.min(
       Math.max(Number(mergedPrefs.maxAutoSendsPerRun) || 5, 1),
       10

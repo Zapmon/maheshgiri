@@ -9,6 +9,7 @@ import {
   buildOutreachMailtoUrl,
   checkCompanyExclusion,
   computeSkillOverlap,
+  evaluateTrustedJobSource,
   extractExcludedEmployerList,
   extractJsonFromModelText,
   extractPublicRecruitingEmailFromText,
@@ -17,7 +18,7 @@ import {
   isNativeIosRoleMatch,
   isValidEmailAddress,
   mergeScheduledJobsIntoQueue,
-  normalizeHimalayasJobItems,
+  normalizeOfficialCompanyJobItems,
   parseImportedJobAutomationStore,
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
@@ -296,56 +297,133 @@ test('stripHtmlToText and extractPublicRecruitingEmailFromText sanitize feed con
     'careers@acme.io'
   );
   assert.equal(
-    extractPublicRecruitingEmailFromText('Contact support@acme.io or admin@himalayas.app'),
+    extractPublicRecruitingEmailFromText('Contact support@acme.io or admin@greenhouse.io'),
     ''
   );
 });
 
-test('normalizeHimalayasJobItems filters Native iOS roles, blocks excluded employers, and prioritizes India/Senior roles', () => {
-  const { jobs, excludedMatches } = normalizeHimalayasJobItems(
+test('evaluateTrustedJobSource allows official career sites & trusted portals while rejecting scrapers/aggregators', () => {
+  // Trusted job portals
+  const linkedin = evaluateTrustedJobSource({
+    company: 'Swiggy',
+    applyUrl: 'https://www.linkedin.com/jobs/view/4123456789',
+  });
+  assert.equal(linkedin.trusted, true);
+  assert.equal(linkedin.tier, 'trusted-portal');
+  assert.equal(linkedin.canonicalSource, 'LinkedIn');
+
+  const indeed = evaluateTrustedJobSource({
+    company: 'CRED',
+    applyUrl: 'https://in.indeed.com/viewjob?jk=abc123',
+  });
+  assert.equal(indeed.trusted, true);
+  assert.equal(indeed.canonicalSource, 'Indeed');
+
+  const naukri = evaluateTrustedJobSource({
+    company: 'PhonePe',
+    applyUrl: 'https://www.naukri.com/job-listings-senior-ios-developer-phonepe-12345',
+  });
+  assert.equal(naukri.trusted, true);
+  assert.equal(naukri.canonicalSource, 'Naukri');
+
+  // Official websites & official ATS portals
+  const stripeOfficial = evaluateTrustedJobSource({
+    company: 'Stripe',
+    applyUrl: 'https://stripe.com/jobs/listing/ios-engineer/8311082',
+  });
+  assert.equal(stripeOfficial.trusted, true);
+  assert.equal(stripeOfficial.tier, 'official-website');
+
+  const boschAts = evaluateTrustedJobSource({
+    company: 'Bosch Global Software Technologies',
+    applyUrl: 'https://jobs.smartrecruiters.com/BoschGroup/744000167467949',
+  });
+  assert.equal(boschAts.trusted, true);
+  assert.equal(boschAts.canonicalSource, 'Official Careers (SmartRecruiters)');
+
+  // Strictly rejected third-party aggregators & blogs
+  for (const untrustedUrl of [
+    'https://himalayas.app/companies/jumpcloud/jobs/ios-engineer',
+    'https://jooble.org/desc/123456',
+    'https://www.talent.com/view?id=abc',
+    'https://in.jobrapido.com/jobpreview/123',
+    'https://www.adzuna.in/details/123',
+    'https://medium.com/@random/ios-jobs',
+  ]) {
+    const res = evaluateTrustedJobSource({ company: 'Acme', applyUrl: untrustedUrl });
+    assert.equal(res.trusted, false, `Expected ${untrustedUrl} to be rejected`);
+  }
+
+  // Mode filtering
+  assert.equal(
+    evaluateTrustedJobSource({
+      company: 'Swiggy',
+      applyUrl: 'https://www.linkedin.com/jobs/view/123',
+      mode: 'official-only',
+    }).trusted,
+    false
+  );
+  assert.equal(
+    evaluateTrustedJobSource({
+      company: 'Stripe',
+      applyUrl: 'https://stripe.com/jobs/123',
+      mode: 'trusted-portals',
+    }).trusted,
+    false
+  );
+});
+
+test('normalizeOfficialCompanyJobItems filters Native iOS roles, blocks excluded employers, and prioritizes India/Senior roles', () => {
+  const { jobs, excludedMatches } = normalizeOfficialCompanyJobItems(
     [
       {
+        provider: 'Greenhouse',
         companyName: 'ToXSL Technologies Pvt Ltd',
-        title: 'Senior iOS Developer',
-        excerpt: 'Native SwiftUI role in Mohali',
-        locationRestrictions: ['India'],
-        applicationLink: 'https://toxsl.com/careers/ios',
+        roleTitle: 'Senior iOS Developer',
+        location: 'Mohali, India',
+        applyUrl: 'https://toxsl.com/careers/ios',
+        descriptionHtmlOrText: 'Native SwiftUI role in Mohali',
       },
       {
+        provider: 'Lever',
         companyName: 'Hivex',
-        title: 'Flutter Developer',
-        excerpt: 'Build Dart & Flutter apps',
-        locationRestrictions: [],
-        applicationLink: 'https://himalayas.app/jobs/flutter',
+        roleTitle: 'Flutter Developer',
+        location: 'Remote',
+        applyUrl: 'https://jobs.lever.co/hivex/123',
+        descriptionHtmlOrText: 'Build Dart & Flutter apps',
       },
       {
-        companyName: 'JumpCloud',
-        title: 'Senior Mobile Software Engineer (iOS / Android) - India',
-        excerpt: '<p>Build native iOS apps in Swift &amp; SwiftUI. Apply or email careers@jumpcloud.com.</p>',
-        locationRestrictions: ['India'],
-        applicationLink: 'https://himalayas.app/companies/jumpcloud/jobs/ios-india',
-        minSalary: 2500000,
-        maxSalary: 3500000,
-        currency: 'INR',
+        provider: 'SmartRecruiters',
+        companyName: 'Bosch Global Software Technologies',
+        roleTitle: 'Senior iOS Developer (SwiftUI)',
+        location: 'Bengaluru, India',
+        applyUrl: 'https://jobs.smartrecruiters.com/BoschGroup/744000167467949',
+        descriptionHtmlOrText:
+          '<p>Build native iOS apps in Swift &amp; SwiftUI. Apply or email careers@bosch-tech.in.</p>',
       },
       {
-        companyName: 'TensorPass',
-        title: 'iOS Engineer',
-        excerpt: 'Swift, UIKit, Combine & Core Bluetooth integrations',
-        locationRestrictions: [],
-        applicationLink: 'https://himalayas.app/companies/tensorpass/jobs/ios',
+        provider: 'Greenhouse',
+        companyName: 'Stripe',
+        roleTitle: 'iOS Engineer, Identity',
+        location: 'Remote (Global)',
+        applyUrl: 'https://stripe.com/jobs/listing/ios-engineer/8311082',
+        descriptionHtmlOrText: 'Swift, UIKit, Combine & Core Bluetooth integrations',
       },
     ],
     ['ToXSL Technologies', 'Zapbuild Technologies'],
-    6
+    {
+      maxResults: 6,
+      preferredLocations: 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India',
+    }
   );
 
   assert.equal(excludedMatches.length, 1);
   assert.equal(excludedMatches[0].company, 'ToXSL Technologies Pvt Ltd');
   assert.equal(jobs.length, 2);
-  assert.equal(jobs[0].company, 'JumpCloud');
-  assert.equal(jobs[0].hrEmail, 'careers@jumpcloud.com');
-  assert.equal(jobs[1].company, 'TensorPass');
+  assert.equal(jobs[0].company, 'Bosch Global Software Technologies');
+  assert.equal(jobs[0].hrEmail, 'careers@bosch-tech.in');
+  assert.equal(jobs[0].sourceName, 'Official Careers (SmartRecruiters)');
+  assert.equal(jobs[1].company, 'Stripe');
   assert.ok(jobs[1].matchedSkills.includes('Core Bluetooth (BLE)'));
 });
 
