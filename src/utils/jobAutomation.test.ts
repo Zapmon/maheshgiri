@@ -7,6 +7,7 @@ import {
   buildDeterministicProfessionalEmail,
   buildGmailComposeUrl,
   buildOutreachMailtoUrl,
+  buildScheduledHumanEmailFallback,
   checkCompanyExclusion,
   computeSkillOverlap,
   evaluateTrustedJobSource,
@@ -66,15 +67,15 @@ test('computeSkillOverlap calculates deterministic skill matches against portfol
   assert.equal(res.scoreLabel, '3/4 key skills matched');
 });
 
-test('buildDeterministicProfessionalEmail crafts personalized HR outreach grounded in Mahesh profile', () => {
+test('buildDeterministicProfessionalEmail crafts human-sounding HR outreach without bot templates or Flutter leaks', () => {
   const content = getDefaultPortfolioContent();
   const draft = buildDeterministicProfessionalEmail(
     {
       company: 'Swiggy',
       roleTitle: 'Senior iOS Engineer',
-      hrContactName: 'Ananya',
+      hrContactName: 'Ananya Sharma',
       matchedSkills: ['Swift', 'SwiftUI', 'UIKit'],
-      whyGoodFit: 'Strong experience optimizing cold-start times and high-traffic checkout flows.',
+      whyGoodFit: 'Matches Mahesh background',
       attachResumePdf: true,
     },
     content,
@@ -83,16 +84,22 @@ test('buildDeterministicProfessionalEmail crafts personalized HR outreach ground
       portfolioUrl: 'https://zapmon.github.io/maheshgiri/',
       noticePeriod: '30 Days',
     },
-    'Available for immediate technical rounds this week.'
+    'Available for technical rounds this week.'
   );
 
   assert.match(draft.subject, /Senior iOS Engineer/);
   assert.match(draft.subject, /Mahesh Giri/);
-  assert.match(draft.body, /Dear Ananya,/);
-  assert.match(draft.body, /ToXSL Technologies \(iOS & Flutter Developer\): 25% faster app loading times/i);
-  assert.match(draft.body, /Available for immediate technical rounds this week\./);
-  assert.match(draft.body, /attached my latest resume \(PDF\)/i);
+  assert.doesNotMatch(draft.subject, /—/);
+  assert.match(draft.body, /^Hi Ananya,/);
+  assert.match(draft.body, /ToXSL Technologies/);
+  assert.match(draft.body, /25%/);
+  assert.match(draft.body, /Available for technical rounds this week\./);
+  assert.match(draft.body, /attached my resume/i);
   assert.match(draft.body, /https:\/\/zapmon\.github\.io\/maheshgiri\//);
+  assert.doesNotMatch(
+    draft.body,
+    /Highlights of my recent work|Key highlights|I hope you are doing well|Dear |—|•|Flutter|ZenCabs|jiPBX|jiSECURE|Homeland|Amartex|Tryfineline/i
+  );
 
   const withoutAttachment = buildDeterministicProfessionalEmail(
     {
@@ -110,8 +117,22 @@ test('buildDeterministicProfessionalEmail crafts personalized HR outreach ground
       noticePeriod: 'Immediate',
     }
   );
-  assert.match(withoutAttachment.body, /Dear Razorpay Hiring Team,/);
-  assert.doesNotMatch(withoutAttachment.body, /attached my latest resume/i);
+  assert.match(withoutAttachment.body, /^Hi Razorpay team,/);
+  assert.doesNotMatch(withoutAttachment.body, /attached my resume/i);
+  assert.doesNotMatch(withoutAttachment.body, /—|•|ZenCabs|jiPBX|jiSECURE/i);
+
+  const scheduledDraft = buildScheduledHumanEmailFallback({
+    company: 'CRED',
+    roleTitle: 'Staff iOS Engineer',
+    emailTone: 'technical-depth',
+    portfolioUrl: PUBLIC_PORTFOLIO_URL,
+    noticePeriod: 'Immediate',
+  });
+  assert.match(scheduledDraft.body, /^Hi CRED team,/);
+  assert.doesNotMatch(
+    scheduledDraft.body,
+    /Highlights|Key highlights|—|•|Flutter|ZenCabs|jiPBX|jiSECURE|Homeland|Amartex|Tryfineline/i
+  );
 });
 
 test('buildGmailComposeUrl and buildOutreachMailtoUrl encode HR parameters safely', () => {

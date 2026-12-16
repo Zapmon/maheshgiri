@@ -12,6 +12,7 @@ import {
   DEFAULT_IOS_TARGET_ROLES,
   GEMINI_QUOTA_FALLBACK_NOTICE,
   PUBLIC_PORTFOLIO_URL,
+  buildScheduledHumanEmailFallback,
   checkCompanyExclusion,
   evaluateTrustedJobSource,
   extractExcludedEmployerList,
@@ -1162,15 +1163,17 @@ async function generateTailoredEmailDraft(
   const tone = params.tone || 'concise-executive';
 
   const systemInstruction = [
-    'You are an executive technical recruiter and career strategist writing on behalf of a Senior Native iOS Developer (6+ years Swift, SwiftUI, UIKit).',
-    'Write crisp, deeply authentic, human-sounding job application emails to HRs and Engineering Managers.',
-    'Rules:',
-    '- Zero clichés ("I am writing to express my utmost enthusiasm", "synergy", "passionate rockstar").',
-    '- Keep the email under 180–220 words so busy HRs read every word in 20 seconds.',
-    '- Lead immediately with Native iOS role fit, 6+ years of Swift/SwiftUI/UIKit depth, and concrete shipped proof (7 live App Store apps + 25% cold-start optimization). Do NOT position Flutter as a primary skill unless the job explicitly requires it.',
-    '- Include 3 sharp, scannable bullet points tailored specifically to the target company and role.',
-    '- End with a polite, confident call-to-action, notice period/availability, portfolio link, LinkedIn, and email signature.',
-    '- Do not invent experience or metrics that are not in the candidate profile.',
+    'You are Mahesh Giri, a Senior Native iOS Developer (6+ years Swift, SwiftUI, UIKit) writing a personal job application email directly from your inbox.',
+    'Write like a real senior engineer messaging an HR lead or engineering manager: warm, direct, plain-spoken, and completely free of AI/bot formatting.',
+    'Strict Style Rules:',
+    '- Format as 3 short, natural conversational paragraphs (total 110-155 words). DO NOT use bullet points (• or -), section headers ("Key highlights:", "Why this role stands out:"), or piped signatures ("Portfolio: ... | LinkedIn: ...").',
+    '- NEVER use em-dashes (—). Use normal commas, periods, or parentheses instead.',
+    '- NEVER use robotic phrases ("I hope you are doing well", "I am writing to express strong interest", "Dear Hiring Team", "passionate", "leverage", "spearhead", "accelerate your roadmap").',
+    '- Greeting: Use "Hi <First Name>," if a contact name is known, otherwise "Hi <Company> team,".',
+    '- Keep focus strictly on Native iOS (Swift, SwiftUI, UIKit, Swift Concurrency, BLE/IoT, CallKit/PushKit) and real shipped proof (7 live App Store apps across consumer mobility, SIP VoIP CallKit/PushKit, and BLE smart-home IoT; 25% faster cold-start load times). Never mention Flutter unless the role explicitly asks for it.',
+    '- NEVER mention specific app or project names (do NOT include names like ZenCabs, jiPBX, jiSECURE, Homeland, Amartex, or Tryfineline) in the email subject or body. Describe the engineering domains and outcomes instead.',
+    '- Mention the resume PDF attachment, portfolio link, notice period, and end with a simple human sign-off ("Thanks," or "Best,", Mahesh Giri, location, LinkedIn URL, email).',
+    '- Never invent facts or metrics outside the candidate profile.',
   ].join('\n');
 
   const prompt = [
@@ -1182,7 +1185,7 @@ async function generateTailoredEmailDraft(
     `Matched Skills: ${(job.matchedSkills || []).join(', ')}`,
     `Why Good Fit: ${job.whyGoodFit || ''}`,
     `Tone: ${tone}`,
-    params.customNote ? `Extra Candidate Note to include: ${params.customNote}` : '',
+    params.customNote ? `Extra Candidate Note to weave in naturally: ${params.customNote}` : '',
     `Resume PDF Attached: ${params.attachResumePdf !== false ? 'Yes (mention resume is attached)' : 'No (mention resume link on portfolio)'}`,
     '',
     'Candidate Profile:',
@@ -1193,7 +1196,7 @@ async function generateTailoredEmailDraft(
     `- Email: ${candidate.email || 'maheshgiri700@gmail.com'}`,
     `- Portfolio URL: ${candidate.portfolioUrl || PUBLIC_PORTFOLIO_URL}`,
     `- LinkedIn: ${candidate.linkedinUrl || 'https://www.linkedin.com/in/mahesh-g-181a802a0'}`,
-    `- Shipped Live App Store Apps: ${(candidate.shippedApps || []).join(', ')}`,
+    `- Shipped Production Track Record: ${Math.max((candidate.shippedApps || []).length, 7)} live iOS apps on the App Store across consumer mobility, SIP VoIP calling (CallKit/PushKit), BLE smart-home IoT, and e-commerce (do NOT mention specific project/app names in the email).`,
     `- Experience Highlights: ${(candidate.experienceHighlights || []).join(' | ')}`,
     `- Key Native iOS Skills: ${(candidate.skills || []).filter((s) => !/flutter|dart|getx/i.test(s)).slice(0, 25).join(', ')}`,
   ]
@@ -1212,11 +1215,11 @@ async function generateTailoredEmailDraft(
         properties: {
           subject: {
             type: 'string',
-            description: 'Clear, professional email subject line under 110 characters.',
+            description: 'Simple, human email subject line without em-dashes (e.g. "Senior iOS Engineer - Mahesh Giri").',
           },
           body: {
             type: 'string',
-            description: 'Plain-text professional application email body with clean line breaks.',
+            description: 'Plain-text conversational application email body in 3 short paragraphs (no bullet lists or em-dashes).',
           },
         },
         required: ['subject', 'body'],
@@ -1235,7 +1238,7 @@ async function generateTailoredEmailDraft(
 
   return {
     subject: sanitizeEmailHeader(
-      parsed.subject || `Application for ${job.roleTitle} — ${candidate.name || 'Mahesh Giri'}`,
+      parsed.subject || `${job.roleTitle || 'Senior iOS Developer'} - ${candidate.name || 'Mahesh Giri'}`,
       180
     ),
     body: draftBody,
@@ -1245,40 +1248,28 @@ async function generateTailoredEmailDraft(
 function buildFallbackScheduledEmail(
   job: DiscoveredJobPayload,
   portfolioUrl: string,
-  noticePeriod: string
+  noticePeriod: string,
+  options: {
+    emailTone?: string;
+    candidateName?: string;
+    candidateLocation?: string;
+    candidateEmail?: string;
+    linkedinUrl?: string;
+  } = {}
 ): { subject: string; body: string } {
-  const greeting = job.hrContactName
-    ? `Dear ${job.hrContactName},`
-    : `Dear ${job.company} Hiring Team,`;
-  const skillsLine =
-    job.matchedSkills.length > 0
-      ? job.matchedSkills.slice(0, 5).join(', ')
-      : 'Swift, SwiftUI, UIKit, Swift Concurrency, Core Bluetooth (BLE), and IoT';
-  return {
-    subject: sanitizeEmailHeader(
-      `Application for ${job.roleTitle} — Mahesh Giri (Senior iOS Developer)`,
-      180
-    ),
-    body: [
-      greeting,
-      '',
-      `I am writing to apply for the ${job.roleTitle} role at ${job.company}. I bring 6+ years of production native iOS engineering experience (Swift, SwiftUI, UIKit) with 7 live applications shipped on the Apple App Store.`,
-      '',
-      'Key highlights:',
-      '• Delivered 25% faster cold-start load times via Swift Concurrency, Instruments profiling, and ARC memory optimization.',
-      '• Shipped 7 live App Store apps including ZenCabs, jiPBX SIP VoIP (CallKit/PushKit), and jiSECURE SmartHome/SmartOffice (BLE & Alexa Skills).',
-      `• Core stack alignment: ${skillsLine}.`,
-      `• Availability: ${noticePeriod} · Location: Mohali, Punjab, India.`,
-      '',
-      'I have attached my updated resume (PDF) for your review and would welcome the chance to discuss how I can contribute to your iOS engineering team.',
-      '',
-      'Best regards,',
-      'Mahesh Giri',
-      'Senior iOS Developer',
-      `Portfolio: ${portfolioUrl} | LinkedIn: https://www.linkedin.com/in/mahesh-g-181a802a0`,
-      'maheshgiri700@gmail.com',
-    ].join('\n'),
-  };
+  return buildScheduledHumanEmailFallback({
+    company: job.company,
+    roleTitle: job.roleTitle,
+    hrContactName: job.hrContactName,
+    matchedSkills: job.matchedSkills,
+    emailTone: options.emailTone,
+    portfolioUrl,
+    noticePeriod,
+    candidateName: options.candidateName,
+    candidateLocation: options.candidateLocation,
+    candidateEmail: options.candidateEmail,
+    linkedinUrl: options.linkedinUrl,
+  });
 }
 
 async function createApp() {
@@ -1889,10 +1880,22 @@ async function createApp() {
             if (isGeminiQuotaError(draftError)) {
               aiDraftingQuotaHit = true;
             }
-            draft = buildFallbackScheduledEmail(job, portfolioUrl, noticePeriod);
+            draft = buildFallbackScheduledEmail(job, portfolioUrl, noticePeriod, {
+              emailTone,
+              candidateName,
+              candidateLocation,
+              candidateEmail,
+              linkedinUrl,
+            });
           }
         } else {
-          draft = buildFallbackScheduledEmail(job, portfolioUrl, noticePeriod);
+          draft = buildFallbackScheduledEmail(job, portfolioUrl, noticePeriod, {
+            emailTone,
+            candidateName,
+            candidateLocation,
+            candidateEmail,
+            linkedinUrl,
+          });
         }
 
         // Defense-in-depth re-check right before considering auto-send

@@ -998,6 +998,118 @@ export function extractJsonFromModelText(rawText: string): unknown {
   }
 }
 
+function formatNaturalSkillsPhrase(matchedSkills: string[] = []): string {
+  const iosSkills = (Array.isArray(matchedSkills) ? matchedSkills : [])
+    .map((s) => String(s || '').trim())
+    .filter((s) => Boolean(s) && !/\b(flutter|dart|getx)\b/i.test(s));
+  const list =
+    iosSkills.length > 0 ? iosSkills.slice(0, 4) : ['Swift', 'SwiftUI', 'UIKit', 'Swift Concurrency'];
+  if (list.length === 1) return list[0];
+  if (list.length === 2) return `${list[0]} and ${list[1]}`;
+  return `${list.slice(0, -1).join(', ')}, and ${list[list.length - 1]}`;
+}
+
+function resolveHumanGreeting(hrContactName = '', company = ''): string {
+  const rawName = String(hrContactName || '').trim();
+  if (rawName) {
+    const firstName = rawName.split(/\s+/)[0] || rawName;
+    return `Hi ${firstName},`;
+  }
+  const cleanCompany = String(company || '').trim() || 'Hiring';
+  return `Hi ${cleanCompany} team,`;
+}
+
+function composeHumanOutreachEmail(input: {
+  company: string;
+  roleTitle: string;
+  hrContactName: string;
+  matchedSkills: string[];
+  attachResumePdf: boolean;
+  emailTone: EmailTone;
+  portfolioUrl: string;
+  noticePeriod: string;
+  candidateName: string;
+  candidateLocation: string;
+  candidateEmail: string;
+  linkedinUrl: string;
+  currentCompany: string;
+  liveAppsCount: number;
+  customNote?: string;
+}): { subject: string; body: string } {
+  const company = String(input.company || '').trim() || 'your team';
+  const roleTitle = String(input.roleTitle || '').trim() || 'Senior iOS Developer';
+  const candidateName = String(input.candidateName || '').trim() || 'Mahesh Giri';
+  const candidateLocation = String(input.candidateLocation || '').trim() || 'Mohali, Punjab, India';
+  const candidateEmail = String(input.candidateEmail || '').trim() || 'maheshgiri700@gmail.com';
+  const greeting = resolveHumanGreeting(input.hrContactName, company);
+  const skillsPhrase = formatNaturalSkillsPhrase(input.matchedSkills);
+  const currentCompany = String(input.currentCompany || '').trim() || 'ToXSL Technologies';
+  const appCount = input.liveAppsCount || 7;
+  const notice = String(input.noticePeriod || '').trim() || 'Immediate / Negotiable';
+  const portfolioUrl = String(input.portfolioUrl || '').trim() || PUBLIC_PORTFOLIO_URL;
+  const linkedinUrl = String(input.linkedinUrl || '').trim();
+  const cleanCustomNote = String(input.customNote || '').trim();
+  const topTwoSkills = skillsPhrase.split(',')[0]?.trim() || 'Swift & SwiftUI';
+
+  const subject =
+    input.emailTone === 'startup-direct'
+      ? `${roleTitle} at ${company} - ${candidateName}`
+      : input.emailTone === 'technical-depth'
+        ? `${roleTitle} (${topTwoSkills}) - ${candidateName}`
+        : `${roleTitle} - ${candidateName} (6+ yrs iOS)`;
+
+  let paragraph1 = '';
+  let paragraph2 = '';
+  let paragraph3 = '';
+
+  if (input.emailTone === 'technical-depth') {
+    paragraph1 = `I noticed ${company} is hiring for a ${roleTitle} and wanted to reach out directly. Over the last 6+ years, I have focused on native iOS engineering across ${skillsPhrase}.`;
+    paragraph2 = `Most recently at ${currentCompany}, I worked on Swift, SwiftUI, and UIKit architectures and reduced app cold-start load times by 25% through Instruments profiling and ARC memory tuning. Across my work, I have shipped ${appCount} production apps on the App Store covering mobility, real-time SIP VoIP calling (CallKit/PushKit), and BLE smart-home IoT integrations.`;
+    paragraph3 = input.attachResumePdf
+      ? `I have attached my resume for your review, and you can also check my shipped apps on my portfolio (${portfolioUrl}). Happy to connect for a technical chat whenever it suits your team (availability: ${notice}).`
+      : `You can view my shipped App Store apps and full background on my portfolio (${portfolioUrl}). Happy to connect for a technical chat whenever it suits your team (availability: ${notice}).`;
+  } else if (input.emailTone === 'startup-direct') {
+    paragraph1 = `I saw the ${roleTitle} opening at ${company} and wanted to send a quick note. I am a Senior iOS Developer with 6+ years in ${skillsPhrase} and ${appCount} live apps shipped on the App Store.`;
+    paragraph2 = `At ${currentCompany}, I work on native Swift/SwiftUI architecture, BLE and IoT hardware integrations, and app performance (cutting cold-start load times by 25%).`;
+    paragraph3 = input.attachResumePdf
+      ? `My resume is attached, and my live App Store work is at ${portfolioUrl}. I am based in ${candidateLocation} (${notice} notice) if you would like to connect.`
+      : `You can see my live App Store work and resume at ${portfolioUrl}. I am based in ${candidateLocation} (${notice} notice) if you would like to connect.`;
+  } else {
+    paragraph1 = `I came across the ${roleTitle} role at ${company} and wanted to share my profile directly. I have spent the past 6+ years building production native iOS apps in ${skillsPhrase}.`;
+    paragraph2 = `Currently at ${currentCompany}, I lead native Swift, SwiftUI, and UIKit development and recently improved app cold-start times by 25%. Over the years, I have shipped ${appCount} live apps on the App Store across consumer mobility, CallKit/PushKit VoIP calling, and Core Bluetooth smart-home products.`;
+    paragraph3 = input.attachResumePdf
+      ? `I have attached my resume for a quick look, and you can also see my live App Store work at ${portfolioUrl}. Let me know if you would be open to a quick call (availability: ${notice}).`
+      : `You can check out my shipped App Store apps and resume at ${portfolioUrl}. Let me know if you would be open to a quick call (availability: ${notice}).`;
+  }
+
+  const signOffWord = input.emailTone === 'concise-executive' ? 'Thanks,' : 'Best,';
+  const signatureLines = [
+    signOffWord,
+    candidateName,
+    candidateLocation,
+    linkedinUrl ? `LinkedIn: ${linkedinUrl}` : '',
+    candidateEmail,
+  ].filter(Boolean);
+
+  const bodyLines = [
+    greeting,
+    '',
+    paragraph1,
+    '',
+    paragraph2,
+    ...(cleanCustomNote ? ['', cleanCustomNote] : []),
+    '',
+    paragraph3,
+    '',
+    ...signatureLines,
+  ];
+
+  return {
+    subject: sanitizeEmailHeader(subject, 180),
+    body: bodyLines.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+  };
+}
+
 export function buildDeterministicProfessionalEmail(
   job: Pick<
     JobOpportunity,
@@ -1008,79 +1120,59 @@ export function buildDeterministicProfessionalEmail(
   customNote?: string
 ): { subject: string; body: string } {
   const { profile, liveApps, experience } = content;
-  const greetingName = job.hrContactName.trim()
-    ? `Dear ${job.hrContactName.trim()},`
-    : `Dear ${job.company} Hiring Team,`;
+  return composeHumanOutreachEmail({
+    company: job.company,
+    roleTitle: job.roleTitle,
+    hrContactName: job.hrContactName,
+    matchedSkills: job.matchedSkills,
+    attachResumePdf: job.attachResumePdf !== false,
+    emailTone: prefs.emailTone,
+    portfolioUrl: prefs.portfolioUrl,
+    noticePeriod: prefs.noticePeriod,
+    candidateName: profile.name,
+    candidateLocation: profile.location,
+    candidateEmail: profile.email,
+    linkedinUrl: profile.linkedinUrl,
+    currentCompany: experience[0]?.company || 'ToXSL Technologies',
+    liveAppsCount: liveApps.length || 7,
+    customNote,
+  });
+}
 
-  const topSkills =
-    job.matchedSkills.length > 0
-      ? job.matchedSkills.slice(0, 5).join(', ')
-      : 'Swift, SwiftUI, UIKit, Swift Concurrency, and Core Bluetooth (BLE)';
+export function buildScheduledHumanEmailFallback(input: {
+  company: string;
+  roleTitle: string;
+  hrContactName?: string;
+  matchedSkills?: string[];
+  emailTone?: string;
+  portfolioUrl: string;
+  noticePeriod: string;
+  candidateName?: string;
+  candidateLocation?: string;
+  candidateEmail?: string;
+  linkedinUrl?: string;
+}): { subject: string; body: string } {
+  const tone: EmailTone =
+    input.emailTone === 'technical-depth' || input.emailTone === 'startup-direct'
+      ? input.emailTone
+      : 'concise-executive';
 
-  const featuredApps = liveApps
-    .slice(0, 3)
-    .map((app) => app.name)
-    .join(', ');
-
-  const currentExp = experience[0];
-  const experienceHighlight = currentExp
-    ? `At ${currentExp.company} (${currentExp.role}): ${currentExp.highlight}`
-    : 'I bring 6+ years of production native iOS (Swift, SwiftUI, UIKit) engineering experience.';
-
-  const subject =
-    prefs.emailTone === 'startup-direct'
-      ? `${job.roleTitle} Application — ${profile.name} (6+ Yrs Native iOS)`
-      : `Application for ${job.roleTitle} — ${profile.name} (Senior iOS Developer)`;
-
-  const opener =
-    prefs.emailTone === 'technical-depth'
-      ? `I am writing to express strong interest in the ${job.roleTitle} role at ${job.company}. Over the past 6+ years, I have architected and shipped ${liveApps.length} live Apple App Store applications across native Swift, SwiftUI, UIKit, Swift Concurrency, Core Bluetooth (BLE), CallKit/PushKit VoIP, and IoT ecosystems.`
-      : prefs.emailTone === 'startup-direct'
-        ? `I came across the ${job.roleTitle} opening at ${job.company} and would love to contribute to your iOS engineering roadmap. I specialize in shipping high-reliability native iOS apps end-to-end—from Swift/SwiftUI architecture and SDK integrations to App Store releases.`
-        : `I hope you are doing well. I am writing to apply for the ${job.roleTitle} position at ${job.company}. With 6+ years of hands-on experience building production native iOS applications in Swift, SwiftUI, and UIKit, my background aligns closely with your team's engineering stack.`;
-
-  const fitLine = job.whyGoodFit.trim()
-    ? `Why this role stands out: ${job.whyGoodFit.trim()}`
-    : `Key alignment: Hands-on production depth across ${topSkills}.`;
-
-  const cleanCustomNote = (customNote || '').trim();
-  const portfolioLine = prefs.portfolioUrl.trim()
-    ? `Portfolio: ${prefs.portfolioUrl.trim()}`
-    : '';
-  const linkedinLine = profile.linkedinUrl.trim()
-    ? `LinkedIn: ${profile.linkedinUrl.trim()}`
-    : '';
-
-  const closingLine =
-    job.attachResumePdf !== false
-      ? 'I have attached my latest resume (PDF) for your review and would welcome the opportunity to discuss how I can help accelerate your upcoming mobile releases.'
-      : 'My full portfolio, shipped App Store links, and resume are available at the links below—I would welcome the opportunity to discuss how I can help accelerate your upcoming mobile releases.';
-
-  const bodyLines = [
-    greetingName,
-    '',
-    opener,
-    '',
-    'Highlights of my recent work:',
-    `• ${experienceHighlight}`,
-    `• Shipped ${liveApps.length} live production apps on the Apple App Store${featuredApps ? ` including ${featuredApps}` : ''}.`,
-    `• ${fitLine}`,
-    ...(cleanCustomNote ? [`• Additional note: ${cleanCustomNote}`] : []),
-    `• Availability: ${prefs.noticePeriod.trim() || 'Negotiable'} · Location: ${profile.location}.`,
-    '',
-    closingLine,
-    '',
-    'Best regards,',
-    profile.name,
-    profile.role,
-    [portfolioLine, linkedinLine].filter(Boolean).join(' | '),
-    profile.email,
-  ];
-
-  return {
-    subject: sanitizeEmailHeader(subject, 180),
-    body: bodyLines.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
-  };
+  return composeHumanOutreachEmail({
+    company: input.company,
+    roleTitle: input.roleTitle,
+    hrContactName: input.hrContactName || '',
+    matchedSkills: input.matchedSkills || ['Swift', 'SwiftUI', 'UIKit', 'Core Bluetooth (BLE)'],
+    attachResumePdf: true,
+    emailTone: tone,
+    portfolioUrl: input.portfolioUrl,
+    noticePeriod: input.noticePeriod,
+    candidateName: input.candidateName || 'Mahesh Giri',
+    candidateLocation: input.candidateLocation || 'Mohali, Punjab, India',
+    candidateEmail: input.candidateEmail || 'maheshgiri700@gmail.com',
+    linkedinUrl: input.linkedinUrl || 'https://www.linkedin.com/in/mahesh-g-181a802a0',
+    currentCompany: 'ToXSL Technologies',
+    liveAppsCount: 7,
+  });
 }
 
 export function buildGmailComposeUrl(input: {
