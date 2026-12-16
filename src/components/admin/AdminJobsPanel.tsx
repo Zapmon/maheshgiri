@@ -150,6 +150,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
   const [draftingId, setDraftingId] = useState<string | null>(null);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const [verifyingSmtp, setVerifyingSmtp] = useState(false);
+  const [verifyingAi, setVerifyingAi] = useState(false);
   const [panelError, setPanelError] = useState<string | null>(null);
   const [panelNotice, setPanelNotice] = useState<string | null>(null);
   const [customDraftNote, setCustomDraftNote] = useState('');
@@ -453,6 +454,55 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       );
     } finally {
       setVerifyingSmtp(false);
+    }
+  };
+
+  const handleVerifyAi = async () => {
+    setPanelError(null);
+    setPanelNotice(null);
+    if (!capabilities.serverReachable) {
+      setPanelError('Gemini AI verification requires the published full-stack server.');
+      return;
+    }
+    setVerifyingAi(true);
+    try {
+      const headers = await getAdminAuthHeader();
+      const response = await fetch('/api/jobs/verify-ai', {
+        method: 'POST',
+        headers,
+      });
+      const payload = await safeReadJson<{
+        ok?: boolean;
+        textOk?: boolean;
+        textModel?: string | null;
+        searchOk?: boolean;
+        searchModel?: string | null;
+        searchError?: string | null;
+        error?: string;
+      }>(response);
+
+      if (!response.ok || !payload.ok) {
+        throw new Error(payload.error || 'Gemini AI verification failed.');
+      }
+
+      if (payload.searchOk) {
+        onNotify(
+          `Gemini AI & Google Search Verified cleanly (${payload.searchModel || 'gemini-4-hydrogen'}). Live web job search is active.`
+        );
+      } else {
+        setPanelNotice(
+          `Gemini AI Email Drafting is active (${payload.textModel || 'gemini-3.5-flash-lite'}), but Google Search Grounding hit quota: ${payload.searchError || '429 Quota Exceeded'}`
+        );
+        onNotify(
+          'Gemini Text AI works, but Google Search hit 429 quota (live Himalayas job feed fallback stays active).'
+        );
+      }
+    } catch (error) {
+      setPanelError(
+        error instanceof Error ? error.message : 'Unable to verify Gemini AI key.'
+      );
+    } finally {
+      setVerifyingAi(false);
     }
   };
 
@@ -1175,6 +1225,31 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
             )}
             <button
               type="button"
+              disabled={verifyingAi || !capabilities.serverReachable}
+              onClick={handleVerifyAi}
+              className={`${ADMIN_SECONDARY_BTN_CLASS} disabled:opacity-60`}
+            >
+              {verifyingAi ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Checking AI…</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles
+                    className={`w-3.5 h-3.5 ${
+                      capabilities.aiDiscoveryAvailable
+                        ? 'text-sky-600 dark:text-sky-400'
+                        : 'text-slate-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>Verify Gemini AI</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowAddModal(true)}
               className={ADMIN_SECONDARY_BTN_CLASS}
             >
@@ -1619,11 +1694,15 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                 Last {store.lastSchedulerRun.dryRun ? 'Dry Run' : 'Auto-Scheduler Run'}:
               </strong>{' '}
               {new Date(store.lastSchedulerRun.runAt).toLocaleString()}
-              {store.lastSchedulerRun.discoverySource === 'live-job-feeds' && (
+              {store.lastSchedulerRun.discoverySource === 'live-job-feeds' ? (
                 <span className="ml-2 text-amber-700 dark:text-amber-400 font-medium">
                   · Live Public Feeds (Gemini 429 fallback)
                 </span>
-              )}
+              ) : store.lastSchedulerRun.discoverySource === 'gemini-search' ? (
+                <span className="ml-2 text-emerald-700 dark:text-emerald-400 font-medium">
+                  · Gemini Google Search
+                </span>
+              ) : null}
             </span>
             <span>
               {store.lastSchedulerRun.discoveredCount} safe found ·{' '}

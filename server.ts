@@ -1153,6 +1153,69 @@ async function createApp() {
     }
   });
 
+  app.post('/api/jobs/verify-ai', requireAdminAuth, async (_req, res) => {
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        ok: false,
+        error: 'GEMINI_API_KEY is not configured in Settings -> Secrets yet.',
+      });
+      return;
+    }
+
+    let textOk = false;
+    let textModel: string | null = null;
+    let textError: string | null = null;
+    try {
+      const { modelUsed } = await createInteractionWithQuotaFallback(ai, {
+        preferLite: true,
+        input: 'Reply with OK',
+      });
+      textOk = true;
+      textModel = modelUsed;
+    } catch (error) {
+      textError = error instanceof Error ? error.message : 'Gemini text test failed.';
+    }
+
+    let searchOk = false;
+    let searchModel: string | null = null;
+    let searchError: string | null = null;
+    try {
+      const { modelUsed } = await createInteractionWithQuotaFallback(ai, {
+        input: 'What is SwiftUI? Reply in 5 words.',
+        tools: [{ type: 'google_search' }],
+      });
+      searchOk = true;
+      searchModel = modelUsed;
+    } catch (error) {
+      searchError = isGeminiQuotaError(error)
+        ? '429 Quota Exceeded on Google Search Grounding (requires a billing-enabled GEMINI_API_KEY in Settings -> Secrets; if you just updated Secrets, click Republish).'
+        : error instanceof Error
+          ? error.message
+          : 'Google Search grounding test failed.';
+    }
+
+    if (!textOk && !searchOk) {
+      res.status(isGeminiQuotaError(searchError || textError) ? 429 : 502).json({
+        ok: false,
+        textOk,
+        searchOk,
+        error: searchError || textError || 'Gemini API verification failed.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      textOk,
+      textModel,
+      textError,
+      searchOk,
+      searchModel,
+      searchError,
+    });
+  });
+
   app.post('/api/jobs/discover', requireAdminAuth, async (req, res) => {
     const ai = createGeminiClient();
 
@@ -1547,7 +1610,7 @@ async function createApp() {
       let skippedNoEmailCount = 0;
       let skippedDuplicateCount = 0;
       let failedSendCount = 0;
-      let aiDraftingQuotaHit = discoverySource === 'live-job-feeds';
+      let aiDraftingQuotaHit = false;
       const newlySentEmails: string[] = [];
       const newlyAppliedKeys: string[] = [];
       const sentRecords: Array<{ company: string; roleTitle: string; hrEmail: string; subject: string }> = [];
