@@ -35,14 +35,17 @@ import {
   extractPortfolioSkillList,
   isValidEmailAddress,
   loadJobAutomationStore,
+  mergeScheduledJobsIntoQueue,
   normalizeJobOpportunity,
   parseImportedJobAutomationStore,
   saveJobAutomationStore,
   type EmailTone,
+  type GithubWorkflowRunInfo,
   type JobAutomationStore,
   type JobOpportunity,
   type JobOutreachStatus,
   type JobSourceCitation,
+  type SchedulerHistorySnapshot,
   type SchedulerRunSummary,
   type WorkModeFilter,
 } from '../../utils/jobAutomation';
@@ -141,6 +144,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
 
   const [discovering, setDiscovering] = useState(false);
   const [runningScheduler, setRunningScheduler] = useState<'live' | 'dry' | null>(null);
+  const [syncingHistory, setSyncingHistory] = useState(false);
+  const [latestGithubRun, setLatestGithubRun] = useState<GithubWorkflowRunInfo | null>(null);
   const [showCronSetup, setShowCronSetup] = useState(false);
   const [draftingId, setDraftingId] = useState<string | null>(null);
   const [sendingId, setSendingId] = useState<string | null>(null);
@@ -229,6 +234,96 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       active = false;
     };
   }, []);
+
+  const syncSchedulerHistory = async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!capabilities.serverReachable || !user) {
+      return;
+    }
+    setSyncingHistory(true);
+    try {
+      const headers = await getAdminAuthHeader();
+      const response = await fetch('/api/jobs/scheduler-history', {
+        method: 'GET',
+        headers,
+      });
+      const payload = await safeReadJson<SchedulerHistorySnapshot & { ok?: boolean; error?: string }>(
+        response
+      );
+      if (!response.ok || !payload.ok) {
+        if (!silent) {
+          throw new Error(payload.error || `Failed to sync cron history (${response.status}).`);
+        }
+        return;
+      }
+
+      if (payload.latestGithubRun) {
+        setLatestGithubRun(payload.latestGithubRun);
+      }
+
+      const incomingJobs = Array.isArray(payload.jobs) ? payload.jobs : [];
+      const latestServerRun = Array.isArray(payload.runs) && payload.runs[0] ? payload.runs[0] : null;
+      const incomingSources = Array.isArray(payload.sources) ? payload.sources : [];
+
+      let addedCount = 0;
+      let updatedCount = 0;
+      let newestId: string | null = null;
+
+      if (incomingJobs.length > 0 || latestServerRun) {
+        setStore((prev) => {
+          const merged = mergeScheduledJobsIntoQueue(prev.jobs, incomingJobs);
+          addedCount = merged.addedCount;
+          updatedCount = merged.updatedCount;
+          newestId = merged.newestAddedId;
+
+          const latestRun =
+            latestServerRun &&
+            (!prev.lastSchedulerRun ||
+              new Date(latestServerRun.runAt).getTime() >=
+                new Date(prev.lastSchedulerRun.runAt).getTime())
+              ? latestServerRun
+              : prev.lastSchedulerRun ?? null;
+
+          return {
+            ...prev,
+            jobs: merged.jobs,
+            lastSearchAt: latestServerRun?.runAt || prev.lastSearchAt,
+            lastSources: incomingSources.length > 0 ? incomingSources : prev.lastSources,
+            lastSchedulerRun: latestRun,
+          };
+        });
+      }
+
+      if (newestId) {
+        setSelectedJobId(newestId);
+      }
+      if (!silent) {
+        onNotify(
+          addedCount > 0 || updatedCount > 0
+            ? `Synced ${addedCount} new job opening${addedCount === 1 ? '' : 's'} from server cron history.`
+            : incomingJobs.length > 0
+              ? 'Pipeline is already up to date with the latest cron run.'
+              : 'No recent cron run jobs cached on this server instance yet—click Dry Run (Preview) to load today’s openings.'
+        );
+      }
+    } catch (error) {
+      if (!silent) {
+        setPanelError(
+          error instanceof Error ? error.message : 'Unable to sync cron run history.'
+        );
+      }
+    } finally {
+      setSyncingHistory(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!capabilities.checked || !capabilities.serverReachable || !user) {
+      return;
+    }
+    void syncSchedulerHistory({ silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [capabilities.checked, capabilities.serverReachable, user?.uid]);
 
   const metrics = useMemo(() => {
     const activeJobs = store.jobs.filter((j) => j.status !== 'archived');
@@ -561,48 +656,22 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       }
 
       const incoming = Array.isArray(payload.jobs) ? payload.jobs : [];
-      const existingByKey = new Map(
-        store.jobs.map((j) => [`${j.company.toLowerCase()}::${j.roleTitle.toLowerCase()}`, j])
-      );
-
-      const mergedNewJobs: JobOpportunity[] = [];
-      const updatedExisting = new Map<string, JobOpportunity>();
-      incoming.forEach((raw, idx) => {
-        const normalized = normalizeJobOpportunity(raw, idx);
-        const key = `${normalized.company.toLowerCase()}::${normalized.roleTitle.toLowerCase()}`;
-        const existing = existingByKey.get(key);
-        if (existing) {
-          if (normalized.status === 'sent' && existing.status !== 'sent') {
-            updatedExisting.set(existing.id, {
-              ...existing,
-              status: 'sent',
-              sentAt: normalized.sentAt || new Date().toISOString(),
-              deliveryChannel: 'smtp',
-              emailSubject: normalized.emailSubject || existing.emailSubject,
-              emailBody: normalized.emailBody || existing.emailBody,
-              notes: normalized.notes || existing.notes,
-            });
-          }
-          return;
-        }
-        existingByKey.set(key, normalized);
-        mergedNewJobs.push(normalized);
+      let newestAddedId: string | null = null;
+      const nowIso = new Date().toISOString();
+      setStore((prev) => {
+        const merged = mergeScheduledJobsIntoQueue(prev.jobs, incoming);
+        newestAddedId = merged.newestAddedId;
+        return {
+          ...prev,
+          jobs: merged.jobs,
+          lastSearchAt: nowIso,
+          lastSources: Array.isArray(payload.sources) ? payload.sources : prev.lastSources,
+          lastSchedulerRun: payload.runSummary ?? prev.lastSchedulerRun ?? null,
+        };
       });
 
-      const nowIso = new Date().toISOString();
-      setStore((prev) => ({
-        ...prev,
-        jobs: [
-          ...mergedNewJobs,
-          ...prev.jobs.map((j) => updatedExisting.get(j.id) ?? j),
-        ],
-        lastSearchAt: nowIso,
-        lastSources: Array.isArray(payload.sources) ? payload.sources : prev.lastSources,
-        lastSchedulerRun: payload.runSummary ?? prev.lastSchedulerRun ?? null,
-      }));
-
-      if (mergedNewJobs[0]) {
-        setSelectedJobId(mergedNewJobs[0].id);
+      if (newestAddedId) {
+        setSelectedJobId(newestAddedId);
       }
 
       const s = payload.runSummary;
@@ -1343,7 +1412,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               </span>
               <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
                 <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Daily Cron · 9:00 AM IST</span>
+                <span>Daily Cron · 8:53 AM IST</span>
               </span>
             </div>
             <h3
@@ -1361,6 +1430,24 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={syncingHistory || !capabilities.serverReachable}
+              onClick={() => syncSchedulerHistory({ silent: false })}
+              className={`${ADMIN_SECONDARY_BTN_CLASS} disabled:opacity-60`}
+            >
+              {syncingHistory ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span>Syncing…</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Sync Cron Jobs</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               disabled={runningScheduler !== null}
@@ -1549,10 +1636,59 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           </div>
         )}
 
+        {latestGithubRun && (
+          <div className="mt-3 rounded-lg bg-slate-50/70 dark:bg-slate-900/40 border border-slate-200/70 dark:border-slate-800/70 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                GitHub Actions Cron:
+              </strong>
+              <span>
+                {new Date(latestGithubRun.updatedAt || latestGithubRun.createdAt).toLocaleString()} (
+                {latestGithubRun.event} ·{' '}
+                <span
+                  className={
+                    latestGithubRun.conclusion === 'success'
+                      ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                      : 'text-amber-700 dark:text-amber-400 font-medium'
+                  }
+                >
+                  {latestGithubRun.conclusion || latestGithubRun.status}
+                </span>
+                )
+              </span>
+            </span>
+            <span className="inline-flex items-center gap-3">
+              {(!store.lastSchedulerRun ||
+                new Date(latestGithubRun.createdAt).getTime() >
+                  new Date(store.lastSchedulerRun.runAt).getTime() + 60_000) && (
+                <button
+                  type="button"
+                  disabled={runningScheduler !== null}
+                  onClick={() => handleRunAutoScheduler(true)}
+                  className="font-semibold text-[#0066CC] dark:text-sky-400 hover:underline disabled:opacity-50"
+                >
+                  Load Latest Openings Here
+                </button>
+              )}
+              {latestGithubRun.htmlUrl && (
+                <a
+                  href={latestGithubRun.htmlUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                >
+                  <span>View Run Log</span>
+                  <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                </a>
+              )}
+            </span>
+          </div>
+        )}
+
         {showCronSetup && (
           <div className="mt-4 rounded-xl bg-slate-950 text-slate-200 border border-slate-800 p-4 text-xs space-y-2 leading-relaxed">
             <p className="font-semibold text-white">
-              Automatic Daily Run at 9:00 AM IST (GitHub Actions Workflow Included)
+              Automatic Daily Run at 8:53 AM IST (GitHub Actions Workflow Included)
             </p>
             <ol className="list-decimal list-inside space-y-1 text-slate-300">
               <li>
@@ -1569,8 +1705,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               <li>
                 Push this repo to GitHub—the included{' '}
                 <code className="text-sky-300">.github/workflows/job-scheduler.yml</code> runs every
-                morning at <strong>9:00 AM IST</strong> (or click <em>Run workflow</em> in GitHub
-                Actions anytime) and remembers already-contacted HRs across runs.
+                morning at <strong>8:53 AM IST</strong> (or click <em>Run workflow</em> in GitHub
+                Actions anytime) and syncs discovered openings into this Admin panel.
               </li>
             </ol>
           </div>

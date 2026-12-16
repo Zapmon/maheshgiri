@@ -16,6 +16,7 @@ import {
   isGeminiQuotaError,
   isNativeIosRoleMatch,
   isValidEmailAddress,
+  mergeScheduledJobsIntoQueue,
   normalizeHimalayasJobItems,
   parseImportedJobAutomationStore,
   resolveSafePublicPortfolioUrl,
@@ -347,6 +348,43 @@ test('normalizeHimalayasJobItems filters Native iOS roles, blocks excluded emplo
   assert.equal(jobs[1].company, 'TensorPass');
   assert.ok(jobs[1].matchedSkills.includes('Core Bluetooth (BLE)'));
 });
+
+test('mergeScheduledJobsIntoQueue adds unseen cron jobs once and promotes sent status without overwriting replies', () => {
+  const base = mergeScheduledJobsIntoQueue([], [
+    {
+      id: 'cron-1',
+      company: 'JumpCloud',
+      roleTitle: 'Senior Mobile Software Engineer',
+      status: 'drafted',
+      emailSubject: 'App',
+      emailBody: 'Body',
+    },
+  ]);
+  assert.equal(base.addedCount, 1);
+  assert.equal(base.jobs.length, 1);
+
+  const promoted = mergeScheduledJobsIntoQueue(base.jobs, [
+    {
+      company: 'JumpCloud',
+      roleTitle: 'Senior Mobile Software Engineer',
+      status: 'sent',
+      sentAt: '2026-12-16T08:25:00.000Z',
+    },
+    {
+      id: 'cron-2',
+      company: 'TensorPass',
+      roleTitle: 'iOS Engineer',
+      status: 'drafted',
+    },
+  ]);
+  assert.equal(promoted.addedCount, 1);
+  assert.equal(promoted.updatedCount, 1);
+  assert.equal(promoted.jobs.length, 2);
+  const jc = promoted.jobs.find((j) => j.company === 'JumpCloud');
+  assert.equal(jc?.status, 'sent');
+  assert.equal(jc?.deliveryChannel, 'smtp');
+});
+
 
 
 

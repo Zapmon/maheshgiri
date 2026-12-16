@@ -22,8 +22,10 @@ import {
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
   sanitizeHttpUrl,
+  type GithubWorkflowRunInfo,
   type JobSourceCitation,
   type RawHimalayasJobItem,
+  type SchedulerHistorySnapshot,
   type SchedulerRunSummary,
 } from './src/utils/jobAutomation.ts';
 
@@ -433,6 +435,126 @@ function releaseSendQuota(succeeded: boolean): void {
 
 let schedulerRunInProgress = false;
 
+const SCHEDULER_HISTORY_FILE = '/tmp/mahesh-job-scheduler-history.json';
+const GITHUB_SCHEDULER_WORKFLOW_RUNS_URL =
+  'https://api.github.com/repos/Zapmon/maheshgiri/actions/workflows/job-scheduler.yml/runs?per_page=1';
+
+interface StoredScheduledJob extends DiscoveredJobPayload {
+  id: string;
+  emailSubject: string;
+  emailBody: string;
+  status: 'drafted' | 'sent';
+  discoveredAt: string;
+  sentAt: string | null;
+  deliveryChannel: 'smtp' | null;
+  notes: string;
+}
+
+interface InternalSchedulerHistory {
+  runs: SchedulerRunSummary[];
+  jobs: StoredScheduledJob[];
+  sources: JobSourceCitation[];
+}
+
+let schedulerHistoryMemory: InternalSchedulerHistory | null = null;
+
+function loadSchedulerHistory(): InternalSchedulerHistory {
+  if (schedulerHistoryMemory) {
+    return schedulerHistoryMemory;
+  }
+  try {
+    if (fs.existsSync(SCHEDULER_HISTORY_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(SCHEDULER_HISTORY_FILE, 'utf8')) as Partial<InternalSchedulerHistory>;
+      schedulerHistoryMemory = {
+        runs: Array.isArray(parsed.runs) ? parsed.runs.slice(0, 15) : [],
+        jobs: Array.isArray(parsed.jobs) ? parsed.jobs.slice(0, 60) : [],
+        sources: Array.isArray(parsed.sources) ? parsed.sources.slice(0, 20) : [],
+      };
+      return schedulerHistoryMemory;
+    }
+  } catch {
+    // Ignore malformed cache file and start clean
+  }
+  schedulerHistoryMemory = { runs: [], jobs: [], sources: [] };
+  return schedulerHistoryMemory;
+}
+
+function recordScheduledRunResult(entry: {
+  runSummary: SchedulerRunSummary;
+  jobs: StoredScheduledJob[];
+  sources: JobSourceCitation[];
+}): void {
+  const current = loadSchedulerHistory();
+  const byKey = new Map<string, StoredScheduledJob>();
+  for (const job of entry.jobs) {
+    byKey.set(`${job.company.toLowerCase()}::${job.roleTitle.toLowerCase()}`, job);
+  }
+  for (const prevJob of current.jobs) {
+    const key = `${prevJob.company.toLowerCase()}::${prevJob.roleTitle.toLowerCase()}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, prevJob);
+    }
+  }
+
+  const seenSourceUrls = new Set<string>();
+  const mergedSources: JobSourceCitation[] = [];
+  for (const src of [...entry.sources, ...current.sources]) {
+    if (src?.url && !seenSourceUrls.has(src.url)) {
+      seenSourceUrls.add(src.url);
+      mergedSources.push(src);
+    }
+  }
+
+  const next: InternalSchedulerHistory = {
+    runs: [entry.runSummary, ...current.runs].slice(0, 15),
+    jobs: Array.from(byKey.values()).slice(0, 60),
+    sources: mergedSources.slice(0, 20),
+  };
+  schedulerHistoryMemory = next;
+  try {
+    fs.writeFileSync(SCHEDULER_HISTORY_FILE, JSON.stringify(next), 'utf8');
+  } catch {
+    // Ignore read-only tmpfs edge cases
+  }
+}
+
+async function fetchLatestGithubCronRun(): Promise<GithubWorkflowRunInfo | null> {
+  try {
+    const response = await fetch(GITHUB_SCHEDULER_WORKFLOW_RUNS_URL, {
+      signal: AbortSignal.timeout(3500),
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'PortfolioJobScheduler/1.0',
+      },
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as {
+      workflow_runs?: Array<{
+        id?: number;
+        event?: string;
+        status?: string;
+        conclusion?: string | null;
+        created_at?: string;
+        updated_at?: string;
+        html_url?: string;
+      }>;
+    };
+    const latest = data.workflow_runs?.[0];
+    if (!latest || typeof latest.id !== 'number') return null;
+    return {
+      id: latest.id,
+      event: String(latest.event || 'schedule'),
+      status: String(latest.status || 'completed'),
+      conclusion: latest.conclusion ?? null,
+      createdAt: String(latest.created_at || ''),
+      updatedAt: String(latest.updated_at || ''),
+      htmlUrl: sanitizeHttpUrl(String(latest.html_url || '')),
+    };
+  } catch {
+    return null;
+  }
+}
+
 interface DiscoveredJobPayload {
   company: string;
   roleTitle: string;
@@ -453,9 +575,10 @@ const GEMINI_PRIMARY_MODEL = 'gemini-4-hydrogen';
 const GEMINI_LITE_MODEL = 'gemini-3.5-flash-lite';
 
 const LIVE_HIMALAYAS_IOS_FEED_URLS = [
-  'https://himalayas.app/jobs/api/search?q=iOS+India&limit=20',
-  'https://himalayas.app/jobs/api/search?q=Senior+iOS+Developer&worldwide=true&limit=20',
-  'https://himalayas.app/jobs/api/search?q=SwiftUI&worldwide=true&limit=20',
+  'https://himalayas.app/jobs/api/search?q=iOS+India&limit=25',
+  'https://himalayas.app/jobs/api/search?q=iOS&worldwide=true&limit=25',
+  'https://himalayas.app/jobs/api/search?q=Swift&worldwide=true&limit=25',
+  'https://himalayas.app/jobs/api/search?q=SwiftUI&worldwide=true&limit=25',
 ] as const;
 
 async function fetchLiveHimalayasIosJobs(params: {
@@ -996,6 +1119,20 @@ async function createApp() {
     });
   });
 
+  app.get('/api/jobs/scheduler-history', requireAdminAuth, async (_req, res) => {
+    const history = loadSchedulerHistory();
+    const latestGithubRun = await fetchLatestGithubCronRun();
+    const snapshot: SchedulerHistorySnapshot & { ok: true } = {
+      ok: true,
+      runs: history.runs,
+      jobs: history.jobs,
+      sources: history.sources,
+      latestGithubRun,
+    };
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(snapshot);
+  });
+
   app.post('/api/jobs/verify-smtp', requireAdminAuth, async (_req, res) => {
     const smtp = getSmtpConfig();
     if (!smtp.configured) {
@@ -1416,20 +1553,17 @@ async function createApp() {
       const sentRecords: Array<{ company: string; roleTitle: string; hrEmail: string; subject: string }> = [];
       const manualFollowUps: Array<{ company: string; roleTitle: string; applyUrl: string }> = [];
 
-      const processedJobs: Array<
-        DiscoveredJobPayload & {
-          emailSubject: string;
-          emailBody: string;
-          status: 'drafted' | 'sent';
-          sentAt: string | null;
-          deliveryChannel: 'smtp' | null;
-          notes: string;
-        }
-      > = [];
+      const processedJobs: StoredScheduledJob[] = [];
 
       for (const job of discoveredJobs) {
         const appliedKey = `${job.company.toLowerCase()}::${job.roleTitle.toLowerCase()}`;
         const normalizedEmail = job.hrEmail.trim().toLowerCase();
+        const stableId = `cron-${crypto
+          .createHash('sha1')
+          .update(appliedKey)
+          .digest('hex')
+          .slice(0, 14)}`;
+        const nowTimestamp = new Date().toISOString();
 
         // Conserve Gemini RPM/RPD quota: use Lite model for AI drafts on verified-email jobs,
         // and circuit-break immediately to executive template if Gemini hits 429 or on dry-run portal-only leads.
@@ -1490,9 +1624,11 @@ async function createApp() {
           });
           processedJobs.push({
             ...job,
+            id: stableId,
             emailSubject: draft.subject,
             emailBody: draft.body,
             status: 'drafted',
+            discoveredAt: nowTimestamp,
             sentAt: null,
             deliveryChannel: null,
             notes: 'Discovered by Auto-Scheduler (no public HR email found—apply via portal link).',
@@ -1504,9 +1640,11 @@ async function createApp() {
           skippedDuplicateCount += 1;
           processedJobs.push({
             ...job,
+            id: stableId,
             emailSubject: draft.subject,
             emailBody: draft.body,
             status: 'drafted',
+            discoveredAt: nowTimestamp,
             sentAt: null,
             deliveryChannel: null,
             notes: 'Skipped auto-send: already contacted in a previous run.',
@@ -1517,9 +1655,11 @@ async function createApp() {
         if (!autoSend || !transporter || !resumeAttachment || autoSentCount >= maxAutoSends) {
           processedJobs.push({
             ...job,
+            id: stableId,
             emailSubject: draft.subject,
             emailBody: draft.body,
             status: 'drafted',
+            discoveredAt: nowTimestamp,
             sentAt: null,
             deliveryChannel: null,
             notes: dryRun
@@ -1534,9 +1674,11 @@ async function createApp() {
         if (!reserveSendQuota()) {
           processedJobs.push({
             ...job,
+            id: stableId,
             emailSubject: draft.subject,
             emailBody: draft.body,
             status: 'drafted',
+            discoveredAt: nowTimestamp,
             sentAt: null,
             deliveryChannel: null,
             notes: `Queued as draft: hourly SMTP rate limit (${MAX_SENDS_PER_HOUR}/hr) reached.`,
@@ -1575,9 +1717,11 @@ async function createApp() {
           });
           processedJobs.push({
             ...job,
+            id: stableId,
             emailSubject: draft.subject,
             emailBody: draft.body,
             status: 'sent',
+            discoveredAt: nowTimestamp,
             sentAt,
             deliveryChannel: 'smtp',
             notes: `Auto-sent via daily scheduler with ${resumeAttachment.filename}.`,
@@ -1592,9 +1736,11 @@ async function createApp() {
           const errMsg = sendErr instanceof Error ? sendErr.message : 'SMTP send failed';
           processedJobs.push({
             ...job,
+            id: stableId,
             emailSubject: draft.subject,
             emailBody: draft.body,
             status: 'drafted',
+            discoveredAt: nowTimestamp,
             sentAt: null,
             deliveryChannel: null,
             notes: `Auto-send failed (${errMsg}). Saved as draft for manual retry.`,
@@ -1687,6 +1833,12 @@ async function createApp() {
         discoverySource,
         notice: runNotice,
       };
+
+      recordScheduledRunResult({
+        runSummary,
+        jobs: processedJobs,
+        sources,
+      });
 
       res.json({
         ok: true,

@@ -2,8 +2,8 @@ name: Daily AI Job Automation & Auto-Send
 
 on:
   schedule:
-    # Runs daily at 9:00 AM IST (03:30 UTC)
-    - cron: '30 3 * * *'
+    # Runs daily at 8:53 AM IST (03:23 UTC) — avoids top/half-hour (:00/:30) GitHub Actions cron drops
+    - cron: '23 3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -139,6 +139,11 @@ jobs:
           };
           fs.writeFileSync(statePath, JSON.stringify(updatedState, null, 2));
 
+          const discoveredLines = (Array.isArray(data.jobs) ? data.jobs : []).map(
+            (j, idx) =>
+              `  ${idx + 1}. **${j.company}** — ${j.roleTitle} (${j.status}${j.hrEmail ? ` · ${j.hrEmail}` : ' · Portal Apply'})`
+          );
+
           const summary = data.runSummary || {};
           const lines = [
             '## Daily AI Job Automation Summary',
@@ -150,6 +155,7 @@ jobs:
             `- **Skipped (No Public HR Email):** ${summary.skippedNoEmailCount ?? 0}`,
             `- **Skipped (Already Applied):** ${summary.skippedDuplicateCount ?? 0}`,
             `- **Daily Digest Email Sent:** ${summary.summaryEmailSent ? 'Yes' : 'No'}`,
+            ...(discoveredLines.length > 0 ? ['', '### Discovered Openings', ...discoveredLines] : []),
           ];
           console.log(lines.join('\n'));
           if (process.env.GITHUB_STEP_SUMMARY) {

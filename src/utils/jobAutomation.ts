@@ -73,6 +73,23 @@ export interface SchedulerRunSummary {
   notice?: string;
 }
 
+export interface GithubWorkflowRunInfo {
+  id: number;
+  event: string;
+  status: string;
+  conclusion: string | null;
+  createdAt: string;
+  updatedAt: string;
+  htmlUrl: string;
+}
+
+export interface SchedulerHistorySnapshot {
+  runs: SchedulerRunSummary[];
+  jobs: Partial<JobOpportunity>[];
+  sources: JobSourceCitation[];
+  latestGithubRun?: GithubWorkflowRunInfo | null;
+}
+
 export interface JobAutomationStore {
   preferences: JobSearchPreferences;
   jobs: JobOpportunity[];
@@ -998,6 +1015,55 @@ export function loadJobAutomationStore(): JobAutomationStore {
   } catch {
     return defaults;
   }
+}
+
+export function mergeScheduledJobsIntoQueue(
+  existingJobs: JobOpportunity[],
+  incomingRawJobs: Array<Partial<JobOpportunity>>
+): {
+  jobs: JobOpportunity[];
+  addedCount: number;
+  updatedCount: number;
+  newestAddedId: string | null;
+} {
+  const existingByKey = new Map(
+    existingJobs.map((j) => [`${j.company.toLowerCase()}::${j.roleTitle.toLowerCase()}`, j])
+  );
+
+  const mergedNewJobs: JobOpportunity[] = [];
+  const updatedExisting = new Map<string, JobOpportunity>();
+
+  incomingRawJobs.forEach((raw, idx) => {
+    const normalized = normalizeJobOpportunity(raw, idx);
+    const key = `${normalized.company.toLowerCase()}::${normalized.roleTitle.toLowerCase()}`;
+    const existing = existingByKey.get(key);
+    if (existing) {
+      if (normalized.status === 'sent' && existing.status !== 'sent') {
+        updatedExisting.set(existing.id, {
+          ...existing,
+          status: 'sent',
+          sentAt: normalized.sentAt || new Date().toISOString(),
+          deliveryChannel: 'smtp',
+          emailSubject: normalized.emailSubject || existing.emailSubject,
+          emailBody: normalized.emailBody || existing.emailBody,
+          notes: normalized.notes || existing.notes,
+        });
+      }
+      return;
+    }
+    existingByKey.set(key, normalized);
+    mergedNewJobs.push(normalized);
+  });
+
+  return {
+    jobs: [
+      ...mergedNewJobs,
+      ...existingJobs.map((j) => updatedExisting.get(j.id) ?? j),
+    ],
+    addedCount: mergedNewJobs.length,
+    updatedCount: updatedExisting.size,
+    newestAddedId: mergedNewJobs[0]?.id ?? null,
+  };
 }
 
 export function saveJobAutomationStore(store: JobAutomationStore): void {
