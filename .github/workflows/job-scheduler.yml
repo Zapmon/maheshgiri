@@ -2,8 +2,11 @@ name: Daily AI Job Automation & Auto-Send
 
 on:
   schedule:
-    # Runs daily at 8:53 AM IST (03:23 UTC) — avoids top/half-hour (:00/:30) GitHub Actions cron drops
-    - cron: '23 3 * * *'
+    # Three staggered off-peak UTC slots around 9:00 AM IST (03:11, 03:31, 03:53 UTC = 8:41, 9:01, 9:23 AM IST).
+    # Server + workflow cache enforce once-per-day IST deduplication so whichever slot GitHub fires first runs cleanly.
+    - cron: '11 3 * * *'
+    - cron: '31 3 * * *'
+    - cron: '53 3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -49,6 +52,7 @@ jobs:
           JOB_SCHEDULER_URL: ${{ secrets.JOB_SCHEDULER_URL }}
           JOB_SCHEDULER_SECRET: ${{ secrets.JOB_SCHEDULER_SECRET }}
           JOB_EXCLUDED_COMPANIES: ${{ secrets.JOB_EXCLUDED_COMPANIES }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
           MAX_AUTO_SENDS: ${{ inputs.max_auto_sends || '5' }}
         run: |
@@ -71,16 +75,42 @@ jobs:
             .trim()
             .replace(/\/+$/, '');
 
+          const getIstDate = () =>
+            new Intl.DateTimeFormat('en-CA', {
+              timeZone: 'Asia/Kolkata',
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+            }).format(new Date());
+
+          const todayIstDate = getIstDate();
+          const isScheduledEvent = process.env.GITHUB_EVENT_NAME === 'schedule';
+
           const statePath = '.job-scheduler-state.json';
-          let state = { sentEmails: [], appliedKeys: [], lastRunAt: null };
+          let state = { sentEmails: [], appliedKeys: [], lastRunAt: null, lastSuccessIstDate: null };
           if (fs.existsSync(statePath)) {
             try {
               const loaded = JSON.parse(fs.readFileSync(statePath, 'utf8'));
               if (Array.isArray(loaded.sentEmails)) state.sentEmails = loaded.sentEmails;
               if (Array.isArray(loaded.appliedKeys)) state.appliedKeys = loaded.appliedKeys;
+              if (typeof loaded.lastSuccessIstDate === 'string') {
+                state.lastSuccessIstDate = loaded.lastSuccessIstDate;
+              }
+              if (typeof loaded.lastRunAt === 'string') state.lastRunAt = loaded.lastRunAt;
             } catch {
               // Start fresh if cache file is malformed
             }
+          }
+
+          if (isScheduledEvent && state.lastSuccessIstDate === todayIstDate) {
+            console.log(`Daily scheduler already completed for ${todayIstDate} IST. Skipping backup cron slot.`);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(
+                process.env.GITHUB_STEP_SUMMARY,
+                `## Daily AI Job Automation\n- **Status:** Skipped backup cron slot (already completed for ${todayIstDate} IST).\n`
+              );
+            }
+            process.exit(0);
           }
 
           const extraExcluded = (process.env.JOB_EXCLUDED_COMPANIES || '')
@@ -91,7 +121,9 @@ jobs:
           const dryRun = process.env.DRY_RUN === 'true';
           const maxAutoSends = Math.min(Math.max(Number(process.env.MAX_AUTO_SENDS) || 5, 1), 10);
 
-          console.log(`Calling ${baseUrl}/api/jobs/scheduled-run (dryRun=${dryRun}, maxAutoSends=${maxAutoSends})...`);
+          console.log(
+            `Calling ${baseUrl}/api/jobs/scheduled-run (event=${process.env.GITHUB_EVENT_NAME}, dryRun=${dryRun}, maxAutoSends=${maxAutoSends}, istDate=${todayIstDate})...`
+          );
           const response = await fetch(`${baseUrl}/api/jobs/scheduled-run`, {
             method: 'POST',
             headers: {
@@ -103,6 +135,8 @@ jobs:
               dryRun,
               maxAutoSends,
               sendSummaryEmail: true,
+              triggerSource: isScheduledEvent ? 'github-schedule' : 'github-manual',
+              istDate: todayIstDate,
               excludedCompanies: extraExcluded,
               previouslySentEmails: state.sentEmails.slice(-500),
               previouslyAppliedKeys: state.appliedKeys.slice(-500),
@@ -123,6 +157,13 @@ jobs:
             process.exit(1);
           }
 
+          if (data.skippedAlreadyRanToday) {
+            console.log(`Server confirmed daily automation already ran for ${todayIstDate} IST.`);
+            state.lastSuccessIstDate = todayIstDate;
+            fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+            process.exit(0);
+          }
+
           const sentSet = new Set(state.sentEmails.map((e) => String(e).toLowerCase()));
           for (const email of data.newlySentEmails || []) {
             sentSet.add(String(email).toLowerCase());
@@ -136,6 +177,7 @@ jobs:
             sentEmails: Array.from(sentSet).slice(-500),
             appliedKeys: Array.from(keySet).slice(-500),
             lastRunAt: new Date().toISOString(),
+            lastSuccessIstDate: !dryRun ? todayIstDate : state.lastSuccessIstDate,
           };
           fs.writeFileSync(statePath, JSON.stringify(updatedState, null, 2));
 
@@ -148,6 +190,7 @@ jobs:
           const lines = [
             '## Daily AI Job Automation Summary',
             `- **Run Time:** ${summary.runAt || new Date().toISOString()}`,
+            `- **IST Date:** ${todayIstDate}`,
             `- **Mode:** ${summary.dryRun ? 'Dry Run (No Emails Sent)' : 'Live Auto-Send'}`,
             `- **Safe Openings Discovered:** ${summary.discoveredCount ?? 0}`,
             `- **Auto-Sent via SMTP:** ${summary.autoSentCount ?? 0}`,

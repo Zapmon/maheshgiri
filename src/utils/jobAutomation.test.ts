@@ -14,6 +14,7 @@ import {
   extractExcludedEmployerList,
   extractJsonFromModelText,
   extractPublicRecruitingEmailFromText,
+  getIstDateAndMinute,
   isFlutterOnlyRole,
   isGeminiQuotaError,
   isNativeIosRoleMatch,
@@ -24,6 +25,7 @@ import {
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
   sanitizeHttpUrl,
+  shouldTriggerServerIstSchedule,
   stripHtmlToText,
 } from './jobAutomation';
 
@@ -484,7 +486,33 @@ test('mergeScheduledJobsIntoQueue adds unseen cron jobs once and promotes sent s
   assert.equal(jc?.deliveryChannel, 'smtp');
 });
 
+test('getIstDateAndMinute and shouldTriggerServerIstSchedule enforce 09:00-11:59 AM IST window and once-per-day lock', () => {
+  const beforeNine = new Date('2026-12-17T03:15:00Z');
+  const istBefore = getIstDateAndMinute(beforeNine);
+  assert.equal(istBefore.istDate, '2026-12-17');
+  assert.equal(istBefore.minuteOfDay, 8 * 60 + 45);
+  assert.equal(
+    shouldTriggerServerIstSchedule({ now: beforeNine, lastRunIstDate: null }).shouldRun,
+    false
+  );
 
+  const insideNine = new Date('2026-12-17T03:35:00Z');
+  const firstTrigger = shouldTriggerServerIstSchedule({
+    now: insideNine,
+    lastRunIstDate: '2026-12-16',
+  });
+  assert.equal(firstTrigger.shouldRun, true);
+  assert.equal(firstTrigger.istDate, '2026-12-17');
 
+  const sameDayRepeat = shouldTriggerServerIstSchedule({
+    now: insideNine,
+    lastRunIstDate: '2026-12-17',
+  });
+  assert.equal(sameDayRepeat.shouldRun, false);
 
-
+  const afternoon = new Date('2026-12-17T08:00:00Z');
+  assert.equal(
+    shouldTriggerServerIstSchedule({ now: afternoon, lastRunIstDate: null }).shouldRun,
+    false
+  );
+});

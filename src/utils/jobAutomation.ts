@@ -90,6 +90,8 @@ export interface SchedulerHistorySnapshot {
   jobs: Partial<JobOpportunity>[];
   sources: JobSourceCitation[];
   latestGithubRun?: GithubWorkflowRunInfo | null;
+  lastLiveRunIstDate?: string | null;
+  serverSchedulerActive?: boolean;
 }
 
 export interface JobAutomationStore {
@@ -1411,4 +1413,81 @@ export function saveJobAutomationStore(store: JobAutomationStore): void {
   } catch {
     // Ignore storage quota / private mode failures
   }
+}
+
+export function getIstDateAndMinute(now: Date = new Date()): {
+  istDate: string;
+  minuteOfDay: number;
+  formattedIst: string;
+} {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+
+  const byType = new Map(parts.map((p) => [p.type, p.value]));
+  const year = byType.get('year') || '1970';
+  const month = byType.get('month') || '01';
+  const day = byType.get('day') || '01';
+  const rawHour = Number(byType.get('hour') || '0');
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number(byType.get('minute') || '0');
+
+  return {
+    istDate: `${year}-${month}-${day}`,
+    minuteOfDay: hour * 60 + minute,
+    formattedIst: `${year}-${month}-${day} ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} IST`,
+  };
+}
+
+export function shouldTriggerServerIstSchedule(input: {
+  now?: Date;
+  lastRunIstDate?: string | null;
+  windowStartMinute?: number;
+  windowEndMinute?: number;
+}): {
+  shouldRun: boolean;
+  istDate: string;
+  minuteOfDay: number;
+  reason: string;
+} {
+  const windowStart = input.windowStartMinute ?? 9 * 60; // 09:00 AM IST
+  const windowEnd = input.windowEndMinute ?? 11 * 60 + 59; // 11:59 AM IST
+  const { istDate, minuteOfDay } = getIstDateAndMinute(input.now ?? new Date());
+
+  if (input.lastRunIstDate && input.lastRunIstDate === istDate) {
+    return {
+      shouldRun: false,
+      istDate,
+      minuteOfDay,
+      reason: `Already ran today (${istDate} IST).`,
+    };
+  }
+  if (minuteOfDay < windowStart) {
+    return {
+      shouldRun: false,
+      istDate,
+      minuteOfDay,
+      reason: 'Before 09:00 AM IST scheduled window.',
+    };
+  }
+  if (minuteOfDay > windowEnd) {
+    return {
+      shouldRun: false,
+      istDate,
+      minuteOfDay,
+      reason: 'Outside 09:00-11:59 AM IST morning catch-up window.',
+    };
+  }
+  return {
+    shouldRun: true,
+    istDate,
+    minuteOfDay,
+    reason: 'Inside 09:00-11:59 AM IST daily trigger window.',
+  };
 }

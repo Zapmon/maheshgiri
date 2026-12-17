@@ -17,6 +17,7 @@ import {
   evaluateTrustedJobSource,
   extractExcludedEmployerList,
   extractJsonFromModelText,
+  getIstDateAndMinute,
   isFlutterOnlyRole,
   isGeminiQuotaError,
   isNativeIosRoleMatch,
@@ -25,6 +26,7 @@ import {
   resolveSafePublicPortfolioUrl,
   sanitizeEmailHeader,
   sanitizeHttpUrl,
+  shouldTriggerServerIstSchedule,
   type GithubWorkflowRunInfo,
   type JobSourceCitation,
   type OfficialAtsRawItem,
@@ -458,6 +460,9 @@ interface InternalSchedulerHistory {
   runs: SchedulerRunSummary[];
   jobs: StoredScheduledJob[];
   sources: JobSourceCitation[];
+  lastLiveRunIstDate?: string | null;
+  sentEmails?: string[];
+  appliedKeys?: string[];
 }
 
 let schedulerHistoryMemory: InternalSchedulerHistory | null = null;
@@ -473,13 +478,23 @@ function loadSchedulerHistory(): InternalSchedulerHistory {
         runs: Array.isArray(parsed.runs) ? parsed.runs.slice(0, 15) : [],
         jobs: Array.isArray(parsed.jobs) ? parsed.jobs.slice(0, 60) : [],
         sources: Array.isArray(parsed.sources) ? parsed.sources.slice(0, 20) : [],
+        lastLiveRunIstDate: typeof parsed.lastLiveRunIstDate === 'string' ? parsed.lastLiveRunIstDate : null,
+        sentEmails: Array.isArray(parsed.sentEmails) ? parsed.sentEmails.slice(-500) : [],
+        appliedKeys: Array.isArray(parsed.appliedKeys) ? parsed.appliedKeys.slice(-500) : [],
       };
       return schedulerHistoryMemory;
     }
   } catch {
     // Ignore malformed cache file and start clean
   }
-  schedulerHistoryMemory = { runs: [], jobs: [], sources: [] };
+  schedulerHistoryMemory = {
+    runs: [],
+    jobs: [],
+    sources: [],
+    lastLiveRunIstDate: null,
+    sentEmails: [],
+    appliedKeys: [],
+  };
   return schedulerHistoryMemory;
 }
 
@@ -487,6 +502,9 @@ function recordScheduledRunResult(entry: {
   runSummary: SchedulerRunSummary;
   jobs: StoredScheduledJob[];
   sources: JobSourceCitation[];
+  liveRunIstDate?: string | null;
+  newlySentEmails?: string[];
+  newlyAppliedKeys?: string[];
 }): void {
   const current = loadSchedulerHistory();
   const byKey = new Map<string, StoredScheduledJob>();
@@ -509,10 +527,22 @@ function recordScheduledRunResult(entry: {
     }
   }
 
+  const sentEmailSet = new Set([
+    ...(current.sentEmails ?? []).map((e) => e.toLowerCase()),
+    ...(entry.newlySentEmails ?? []).map((e) => e.toLowerCase()),
+  ]);
+  const appliedKeySet = new Set([
+    ...(current.appliedKeys ?? []).map((k) => k.toLowerCase()),
+    ...(entry.newlyAppliedKeys ?? []).map((k) => k.toLowerCase()),
+  ]);
+
   const next: InternalSchedulerHistory = {
     runs: [entry.runSummary, ...current.runs].slice(0, 15),
     jobs: Array.from(byKey.values()).slice(0, 60),
     sources: mergedSources.slice(0, 20),
+    lastLiveRunIstDate: entry.liveRunIstDate || current.lastLiveRunIstDate || null,
+    sentEmails: Array.from(sentEmailSet).slice(-500),
+    appliedKeys: Array.from(appliedKeySet).slice(-500),
   };
   schedulerHistoryMemory = next;
   try {
@@ -1315,18 +1345,22 @@ async function createApp() {
 
   app.get('/api/jobs/capabilities', (_req, res) => {
     const smtp = getSmtpConfig();
+    const history = loadSchedulerHistory();
     res.json({
       aiDiscoveryAvailable: Boolean(process.env.GEMINI_API_KEY?.trim()),
       smtpConfigured: smtp.configured,
       smtpHost: smtp.configured ? smtp.host : null,
       smtpFrom: smtp.configured ? smtp.from : null,
       schedulerSecretConfigured: isSchedulerSecretConfigured(),
+      serverSchedulerActive: IS_PROD && isSchedulerSecretConfigured() && smtp.configured,
+      lastLiveRunIstDate: history.lastLiveRunIstDate ?? null,
       defaultExcludedEmployers: Array.from(DEFAULT_EXCLUDED_EMPLOYERS),
       hourlyLimit: MAX_SENDS_PER_HOUR,
     });
   });
 
   app.get('/api/jobs/scheduler-history', requireAdminAuth, async (_req, res) => {
+    const smtp = getSmtpConfig();
     const history = loadSchedulerHistory();
     const latestGithubRun = await fetchLatestGithubCronRun();
     const snapshot: SchedulerHistorySnapshot & { ok: true } = {
@@ -1335,6 +1369,8 @@ async function createApp() {
       jobs: history.jobs,
       sources: history.sources,
       latestGithubRun,
+      lastLiveRunIstDate: history.lastLiveRunIstDate ?? null,
+      serverSchedulerActive: IS_PROD && isSchedulerSecretConfigured() && smtp.configured,
     };
     res.setHeader('Cache-Control', 'no-store');
     res.json(snapshot);
@@ -1687,48 +1723,76 @@ async function createApp() {
     }
   });
 
-  app.post('/api/jobs/scheduled-run', requireAdminOrSchedulerAuth, async (req, res) => {
-    const ai = createGeminiClient();
+  interface ScheduledRunRequestBody {
+    targetRoles?: string;
+    locations?: string;
+    workMode?: string;
+    trustedSourcesMode?: TrustedSourceMode;
+    keywords?: string;
+    emailTone?: string;
+    noticePeriod?: string;
+    portfolioUrl?: string;
+    maxResults?: number;
+    autoSend?: boolean;
+    dryRun?: boolean;
+    maxAutoSends?: number;
+    sendSummaryEmail?: boolean;
+    triggerSource?: 'github-schedule' | 'github-manual' | 'server-cron' | 'admin-manual';
+    istDate?: string;
+    forceRun?: boolean;
+    excludedCompanies?: string[];
+    previouslySentEmails?: string[];
+    previouslyAppliedKeys?: string[];
+    candidateName?: string;
+    candidateRole?: string;
+    candidateLocation?: string;
+    candidateEmail?: string;
+    linkedinUrl?: string;
+    experienceSummary?: string;
+    experienceHighlights?: string[];
+    shippedApps?: string[];
+    topSkills?: string[];
+    resumeDataUrl?: string;
+    resumeFileName?: string;
+  }
 
+  async function executeScheduledJobAutomation(body: ScheduledRunRequestBody) {
+    const ai = createGeminiClient();
     if (schedulerRunInProgress) {
-      res.status(409).json({
-        error: 'A scheduled job automation run is already in progress. Please wait for it to finish.',
-      });
-      return;
+      return {
+        statusCode: 409,
+        payload: {
+          error: 'A scheduled job automation run is already in progress. Please wait for it to finish.',
+        },
+      };
+    }
+
+    const dryRun = Boolean(body.dryRun);
+    const { istDate: currentIstDate } = getIstDateAndMinute();
+    const triggerSource = body.triggerSource || 'admin-manual';
+    const isAutomatedCronTrigger =
+      triggerSource === 'github-schedule' || triggerSource === 'server-cron';
+    const existingHistory = loadSchedulerHistory();
+
+    if (
+      isAutomatedCronTrigger &&
+      !dryRun &&
+      !body.forceRun &&
+      existingHistory.lastLiveRunIstDate === currentIstDate
+    ) {
+      return {
+        statusCode: 200,
+        payload: {
+          ok: true,
+          skippedAlreadyRanToday: true,
+          istDate: currentIstDate,
+          message: `Daily job automation already ran today (${currentIstDate} IST).`,
+        },
+      };
     }
 
     schedulerRunInProgress = true;
     try {
-      const body = (req.body ?? {}) as {
-        targetRoles?: string;
-        locations?: string;
-        workMode?: string;
-        trustedSourcesMode?: TrustedSourceMode;
-        keywords?: string;
-        emailTone?: string;
-        noticePeriod?: string;
-        portfolioUrl?: string;
-        maxResults?: number;
-        autoSend?: boolean;
-        dryRun?: boolean;
-        maxAutoSends?: number;
-        sendSummaryEmail?: boolean;
-        excludedCompanies?: string[];
-        previouslySentEmails?: string[];
-        previouslyAppliedKeys?: string[];
-        candidateName?: string;
-        candidateRole?: string;
-        candidateLocation?: string;
-        candidateEmail?: string;
-        linkedinUrl?: string;
-        experienceSummary?: string;
-        experienceHighlights?: string[];
-        shippedApps?: string[];
-        topSkills?: string[];
-        resumeDataUrl?: string;
-        resumeFileName?: string;
-      };
-
       const targetRoles = String(body.targetRoles || DEFAULT_IOS_TARGET_ROLES).slice(0, 300);
       const locations = String(
         body.locations || 'Mohali, Chandigarh, Bengaluru, Gurugram, Remote India'
@@ -1743,7 +1807,6 @@ async function createApp() {
       const noticePeriod = String(body.noticePeriod || 'Immediate / Negotiable').slice(0, 80);
       const portfolioUrl = resolveSafePublicPortfolioUrl(body.portfolioUrl || PUBLIC_PORTFOLIO_URL);
       const maxResults = Math.min(Math.max(Number(body.maxResults) || 6, 3), 10);
-      const dryRun = Boolean(body.dryRun);
       const autoSend = body.autoSend !== false && !dryRun;
       const maxAutoSends = Math.min(Math.max(Number(body.maxAutoSends) || 5, 1), 10);
       const sendSummaryEmail = body.sendSummaryEmail !== false && !dryRun;
@@ -1778,18 +1841,20 @@ async function createApp() {
         Array.isArray(body.excludedCompanies) ? body.excludedCompanies : []
       );
 
-      const sentEmailSet = new Set(
-        (Array.isArray(body.previouslySentEmails) ? body.previouslySentEmails : [])
+      const sentEmailSet = new Set([
+        ...(existingHistory.sentEmails ?? []).map((e) => e.trim().toLowerCase()),
+        ...(Array.isArray(body.previouslySentEmails) ? body.previouslySentEmails : [])
           .filter((e): e is string => typeof e === 'string')
           .slice(0, 500)
-          .map((e) => e.trim().toLowerCase())
-      );
-      const appliedKeySet = new Set(
-        (Array.isArray(body.previouslyAppliedKeys) ? body.previouslyAppliedKeys : [])
+          .map((e) => e.trim().toLowerCase()),
+      ]);
+      const appliedKeySet = new Set([
+        ...(existingHistory.appliedKeys ?? []).map((k) => k.trim().toLowerCase()),
+        ...(Array.isArray(body.previouslyAppliedKeys) ? body.previouslyAppliedKeys : [])
           .filter((k): k is string => typeof k === 'string')
           .slice(0, 500)
-          .map((k) => k.trim().toLowerCase())
-      );
+          .map((k) => k.trim().toLowerCase()),
+      ]);
 
       const {
         jobs: discoveredJobs,
@@ -2134,19 +2199,26 @@ async function createApp() {
         runSummary,
         jobs: processedJobs,
         sources,
-      });
-
-      res.json({
-        ok: true,
-        runSummary,
-        jobs: processedJobs,
-        sources,
-        excludedEmployersUsed: excludedEmployers,
+        liveRunIstDate: !dryRun ? currentIstDate : null,
         newlySentEmails,
         newlyAppliedKeys,
-        discoverySource,
-        notice: runNotice || null,
       });
+
+      return {
+        statusCode: 200,
+        payload: {
+          ok: true,
+          istDate: currentIstDate,
+          runSummary,
+          jobs: processedJobs,
+          sources,
+          excludedEmployersUsed: excludedEmployers,
+          newlySentEmails,
+          newlyAppliedKeys,
+          discoverySource,
+          notice: runNotice || null,
+        },
+      };
     } catch (error) {
       console.error('Scheduled job run failed:', error);
       const isQuota = isGeminiQuotaError(error);
@@ -2155,11 +2227,59 @@ async function createApp() {
         : error instanceof Error
           ? error.message
           : 'Scheduled job automation run failed.';
-      res.status(isQuota ? 429 : 502).json({ error: message, quotaExceeded: isQuota });
+      return {
+        statusCode: isQuota ? 429 : 502,
+        payload: { error: message, quotaExceeded: isQuota },
+      };
     } finally {
       schedulerRunInProgress = false;
     }
+  }
+
+  app.post('/api/jobs/scheduled-run', requireAdminOrSchedulerAuth, async (req, res) => {
+    const result = await executeScheduledJobAutomation((req.body ?? {}) as ScheduledRunRequestBody);
+    res.status(result.statusCode).json(result.payload);
   });
+
+  function startBuiltInDailyIstScheduler(): void {
+    const smtp = getSmtpConfig();
+    if (!IS_PROD || !isSchedulerSecretConfigured() || !smtp.configured) {
+      return;
+    }
+
+    const checkAndRunIstSchedule = async () => {
+      if (schedulerRunInProgress) return;
+      const history = loadSchedulerHistory();
+      const decision = shouldTriggerServerIstSchedule({
+        lastRunIstDate: history.lastLiveRunIstDate,
+      });
+      if (!decision.shouldRun) {
+        return;
+      }
+
+      console.log(
+        `[IST-Scheduler] Triggering daily job automation for ${decision.istDate} (${decision.reason})`
+      );
+      await executeScheduledJobAutomation({
+        triggerSource: 'server-cron',
+        istDate: decision.istDate,
+        autoSend: true,
+        dryRun: false,
+        maxAutoSends: 5,
+        sendSummaryEmail: true,
+      });
+    };
+
+    const bootTimer = setTimeout(() => {
+      void checkAndRunIstSchedule();
+    }, 25_000);
+    bootTimer.unref?.();
+
+    const intervalTimer = setInterval(() => {
+      void checkAndRunIstSchedule();
+    }, 120_000);
+    intervalTimer.unref?.();
+  }
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
@@ -2200,13 +2320,14 @@ async function createApp() {
     });
   }
 
-  return httpServer;
+  return { httpServer, startBuiltInDailyIstScheduler };
 }
 
 createApp()
-  .then((httpServer) => {
+  .then(({ httpServer, startBuiltInDailyIstScheduler }) => {
     httpServer.listen(PORT, '0.0.0.0', () => {
       console.log(`Portfolio server running at http://0.0.0.0:${PORT}`);
+      startBuiltInDailyIstScheduler();
     });
   })
   .catch((error) => {

@@ -71,6 +71,8 @@ interface ServerCapabilities {
   smtpConfigured: boolean;
   smtpFrom: string | null;
   schedulerSecretConfigured: boolean;
+  serverSchedulerActive: boolean;
+  lastLiveRunIstDate: string | null;
 }
 
 interface BatchRunItem {
@@ -139,6 +141,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
     smtpConfigured: false,
     smtpFrom: null,
     schedulerSecretConfigured: false,
+    serverSchedulerActive: false,
+    lastLiveRunIstDate: null,
   });
 
   const [selectedJobId, setSelectedJobId] = useState<string | null>(() => {
@@ -215,6 +219,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           smtpConfigured?: boolean;
           smtpFrom?: string | null;
           schedulerSecretConfigured?: boolean;
+          serverSchedulerActive?: boolean;
+          lastLiveRunIstDate?: string | null;
         };
         if (!active) return;
         setCapabilities({
@@ -224,6 +230,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           smtpConfigured: Boolean(data.smtpConfigured),
           smtpFrom: data.smtpFrom ?? null,
           schedulerSecretConfigured: Boolean(data.schedulerSecretConfigured),
+          serverSchedulerActive: Boolean(data.serverSchedulerActive),
+          lastLiveRunIstDate: data.lastLiveRunIstDate ?? null,
         });
       })
       .catch(() => {
@@ -235,6 +243,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           smtpConfigured: false,
           smtpFrom: null,
           schedulerSecretConfigured: false,
+          serverSchedulerActive: false,
+          lastLiveRunIstDate: null,
         });
       });
 
@@ -1534,7 +1544,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               </span>
               <span className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400">
                 <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Daily Cron · 8:53 AM IST</span>
+                <span>Daily IST · 8:41–9:23 AM</span>
               </span>
             </div>
             <h3
@@ -1815,25 +1825,27 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         {showCronSetup && (
           <div className="mt-4 rounded-xl bg-slate-950 text-slate-200 border border-slate-800 p-4 text-xs space-y-2 leading-relaxed">
             <p className="font-semibold text-white">
-              Automatic Daily Run at 8:53 AM IST (GitHub Actions Workflow Included)
+              Automatic Daily Run Around 9:00 AM IST (GitHub 3x Staggered Cron + Server Backup)
             </p>
             <ol className="list-decimal list-inside space-y-1 text-slate-300">
               <li>
-                Create any strong 24+ character secret key and add it as{' '}
-                <code className="text-sky-300">JOB_SCHEDULER_SECRET</code> in{' '}
-                <strong>AI Studio → Settings → Secrets</strong>, then republish this app.
+                Republish this app in AI Studio and push the updated{' '}
+                <code className="text-sky-300">.github/workflows/job-scheduler.yml</code> to GitHub{' '}
+                <code className="text-sky-300">main</code>. It now schedules 3 off-peak slots
+                (<strong>8:41, 9:01, and 9:23 AM IST</strong>) with once-per-day deduplication.
               </li>
               <li>
-                In your GitHub repo (<strong>Zapmon/maheshgiri → Settings → Secrets → Actions</strong>),
-                add the exact same <code className="text-sky-300">JOB_SCHEDULER_SECRET</code> (and
-                optionally <code className="text-sky-300">JOB_SCHEDULER_URL</code> pointing to your
-                published AI Studio URL).
+                Confirm <code className="text-sky-300">JOB_SCHEDULER_SECRET</code> matches in both{' '}
+                <strong>AI Studio → Settings → Secrets</strong> and{' '}
+                <strong>Zapmon/maheshgiri → Settings → Secrets → Actions</strong>, and verify under
+                GitHub <strong>Actions</strong> that the workflow is enabled.
               </li>
               <li>
-                Push this repo to GitHub—the included{' '}
-                <code className="text-sky-300">.github/workflows/job-scheduler.yml</code> runs every
-                morning at <strong>8:53 AM IST</strong> (or click <em>Run workflow</em> in GitHub
-                Actions anytime) and syncs discovered openings into this Admin panel.
+                For guaranteed exact-minute 9:00 AM IST firing even if GitHub Actions delays a cron,
+                you can add a free daily 9:00 AM IST webhook (e.g. cron-job.org) calling{' '}
+                <code className="text-sky-300">POST /api/jobs/scheduled-run</code> with{' '}
+                <code className="text-sky-300">Authorization: Bearer &lt;JOB_SCHEDULER_SECRET&gt;</code>;
+                the built-in server IST check also catches up between 9:00–11:59 AM IST whenever awake.
               </li>
             </ol>
           </div>
