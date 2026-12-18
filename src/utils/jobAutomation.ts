@@ -63,6 +63,12 @@ export interface JobSearchPreferences {
 export interface SchedulerRunSummary {
   runAt: string;
   dryRun: boolean;
+  triggerSource?:
+    | 'github-schedule'
+    | 'github-manual'
+    | 'server-cron'
+    | 'external-cron'
+    | 'admin-manual';
   discoveredCount: number;
   excludedCount: number;
   excludedCompaniesBlocked: string[];
@@ -100,6 +106,7 @@ export interface JobAutomationStore {
   lastSearchAt: string | null;
   lastSources: JobSourceCitation[];
   lastSchedulerRun?: SchedulerRunSummary | null;
+  runHistory?: SchedulerRunSummary[];
 }
 
 export const DEFAULT_EXCLUDED_EMPLOYERS = [
@@ -1328,11 +1335,32 @@ export function parseImportedJobAutomationStore(
           parsed.lastSchedulerRun && typeof parsed.lastSchedulerRun === 'object'
             ? parsed.lastSchedulerRun
             : null,
+        runHistory: Array.isArray(parsed.runHistory)
+          ? parsed.runHistory
+              .filter((r): r is SchedulerRunSummary => Boolean(r) && typeof r.runAt === 'string')
+              .slice(0, 20)
+          : [],
       },
     };
   } catch {
     return { ok: false, error: 'Could not parse JSON. Please select a valid exported pipeline file.' };
   }
+}
+
+export function mergeRunSummaries(
+  existingRuns: SchedulerRunSummary[] = [],
+  incomingRuns: SchedulerRunSummary[] = []
+): SchedulerRunSummary[] {
+  const byRunAt = new Map<string, SchedulerRunSummary>();
+  for (const run of [...incomingRuns, ...existingRuns]) {
+    if (!run || typeof run.runAt !== 'string' || !run.runAt.trim()) continue;
+    if (!byRunAt.has(run.runAt)) {
+      byRunAt.set(run.runAt, run);
+    }
+  }
+  return Array.from(byRunAt.values())
+    .sort((a, b) => new Date(b.runAt).getTime() - new Date(a.runAt).getTime())
+    .slice(0, 20);
 }
 
 export function loadJobAutomationStore(): JobAutomationStore {
@@ -1341,6 +1369,7 @@ export function loadJobAutomationStore(): JobAutomationStore {
     jobs: [],
     lastSearchAt: null,
     lastSources: [],
+    runHistory: [],
   };
 
   if (typeof window === 'undefined') {
@@ -1372,27 +1401,46 @@ export function mergeScheduledJobsIntoQueue(
 
   const mergedNewJobs: JobOpportunity[] = [];
   const updatedExisting = new Map<string, JobOpportunity>();
+  let firstTouchedId: string | null = null;
 
   incomingRawJobs.forEach((raw, idx) => {
     const normalized = normalizeJobOpportunity(raw, idx);
     const key = `${normalized.company.toLowerCase()}::${normalized.roleTitle.toLowerCase()}`;
     const existing = existingByKey.get(key);
     if (existing) {
+      if (!firstTouchedId) firstTouchedId = existing.id;
       if (normalized.status === 'sent' && existing.status !== 'sent') {
         updatedExisting.set(existing.id, {
           ...existing,
           status: 'sent',
           sentAt: normalized.sentAt || new Date().toISOString(),
           deliveryChannel: 'smtp',
+          hrEmail: normalized.hrEmail || existing.hrEmail,
+          applyUrl: normalized.applyUrl || existing.applyUrl,
+          sourceUrl: normalized.sourceUrl || existing.sourceUrl,
+          sourceName: normalized.sourceName || existing.sourceName,
           emailSubject: normalized.emailSubject || existing.emailSubject,
           emailBody: normalized.emailBody || existing.emailBody,
           notes: normalized.notes || existing.notes,
+        });
+      } else if (existing.status === 'discovered' || existing.status === 'drafted') {
+        updatedExisting.set(existing.id, {
+          ...existing,
+          hrEmail: normalized.hrEmail || existing.hrEmail,
+          applyUrl: normalized.applyUrl || existing.applyUrl,
+          sourceUrl: normalized.sourceUrl || existing.sourceUrl,
+          sourceName: normalized.sourceName || existing.sourceName,
+          emailSubject: normalized.emailSubject || existing.emailSubject,
+          emailBody: normalized.emailBody || existing.emailBody,
+          notes: normalized.notes || existing.notes,
+          discoveredAt: normalized.discoveredAt || existing.discoveredAt,
         });
       }
       return;
     }
     existingByKey.set(key, normalized);
     mergedNewJobs.push(normalized);
+    if (!firstTouchedId) firstTouchedId = normalized.id;
   });
 
   return {
@@ -1402,7 +1450,7 @@ export function mergeScheduledJobsIntoQueue(
     ],
     addedCount: mergedNewJobs.length,
     updatedCount: updatedExisting.size,
-    newestAddedId: mergedNewJobs[0]?.id ?? null,
+    newestAddedId: mergedNewJobs[0]?.id ?? firstTouchedId,
   };
 }
 

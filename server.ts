@@ -188,9 +188,105 @@ function decodeBase64UrlJson<T>(segment: string): T | null {
   }
 }
 
+const MAX_AUTH_TOKEN_LENGTH = 4096;
+
+interface RateLimitBucket {
+  timestamps: number[];
+}
+
+function createSlidingWindowLimiter(options: {
+  windowMs: number;
+  maxAttempts: number;
+  maxEntries?: number;
+}) {
+  const buckets = new Map<string, RateLimitBucket>();
+  const maxEntries = options.maxEntries ?? 5000;
+
+  const prune = (now: number) => {
+    const cutoff = now - options.windowMs;
+    for (const [key, bucket] of buckets) {
+      while (bucket.timestamps.length > 0 && bucket.timestamps[0] <= cutoff) {
+        bucket.timestamps.shift();
+      }
+      if (bucket.timestamps.length === 0) {
+        buckets.delete(key);
+      }
+    }
+    while (buckets.size > maxEntries) {
+      const oldestKey = buckets.keys().next().value;
+      if (!oldestKey) break;
+      buckets.delete(oldestKey);
+    }
+  };
+
+  return {
+    isLimited(key: string): { limited: boolean; retryAfterSec: number } {
+      const now = Date.now();
+      const cutoff = now - options.windowMs;
+      const bucket = buckets.get(key);
+      if (!bucket) return { limited: false, retryAfterSec: 0 };
+      while (bucket.timestamps.length > 0 && bucket.timestamps[0] <= cutoff) {
+        bucket.timestamps.shift();
+      }
+      if (bucket.timestamps.length === 0) {
+        buckets.delete(key);
+        return { limited: false, retryAfterSec: 0 };
+      }
+      if (bucket.timestamps.length >= options.maxAttempts) {
+        const retryAfterMs = Math.max(1000, bucket.timestamps[0] + options.windowMs - now);
+        return { limited: true, retryAfterSec: Math.ceil(retryAfterMs / 1000) };
+      }
+      return { limited: false, retryAfterSec: 0 };
+    },
+    consume(key: string): { limited: boolean; retryAfterSec: number } {
+      const status = this.isLimited(key);
+      if (status.limited) {
+        return status;
+      }
+      const now = Date.now();
+      if (buckets.size > maxEntries) {
+        prune(now);
+      }
+      const existing = buckets.get(key);
+      if (existing) {
+        existing.timestamps.push(now);
+      } else {
+        buckets.set(key, { timestamps: [now] });
+      }
+      return { limited: false, retryAfterSec: 0 };
+    },
+    reset(key: string): void {
+      buckets.delete(key);
+    },
+  };
+}
+
+const authFailureLimiter = createSlidingWindowLimiter({
+  windowMs: 15 * 60_000,
+  maxAttempts: 15,
+});
+
+const apiBurstLimiter = createSlidingWindowLimiter({
+  windowMs: 60_000,
+  maxAttempts: 40,
+});
+
+const scheduledRunLimiter = createSlidingWindowLimiter({
+  windowMs: 5 * 60_000,
+  maxAttempts: 8,
+});
+
+function getClientIpKey(req: Request): string {
+  const forwarded = req.ip || req.socket.remoteAddress || 'unknown';
+  return forwarded.slice(0, 128);
+}
+
 async function verifyAdminFirebaseIdToken(
   token: string
 ): Promise<{ uid: string; email: string } | null> {
+  if (!token || token.length > MAX_AUTH_TOKEN_LENGTH) {
+    return null;
+  }
   const parts = token.split('.');
   if (parts.length !== 3) {
     return null;
@@ -255,27 +351,42 @@ async function verifyAdminFirebaseIdToken(
 }
 
 async function requireAdminAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const clientIp = getClientIpKey(req);
+  const lockStatus = authFailureLimiter.isLimited(clientIp);
+  if (lockStatus.limited) {
+    res.setHeader('Retry-After', String(lockStatus.retryAfterSec));
+    res.status(429).json({
+      error: 'Too many failed authentication attempts. Please retry later.',
+    });
+    return;
+  }
+
   try {
     const authHeader = req.headers.authorization || '';
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
+      authFailureLimiter.consume(clientIp);
       res.status(401).json({
         error: 'Admin authentication required. Please sign in with your authorized Google account.',
       });
       return;
     }
 
-    const verified = await verifyAdminFirebaseIdToken(match[1].trim());
+    const token = match[1].trim();
+    const verified = await verifyAdminFirebaseIdToken(token);
     if (!verified) {
+      authFailureLimiter.consume(clientIp);
       res.status(403).json({
         error: 'Unauthorized admin session. Please sign in with an authorized portfolio admin account.',
       });
       return;
     }
 
+    authFailureLimiter.reset(clientIp);
     res.locals.adminUser = verified;
     next();
   } catch (error) {
+    authFailureLimiter.consume(clientIp);
     console.error('Admin token verification failed:', error);
     res.status(401).json({ error: 'Unable to verify admin session token.' });
   }
@@ -288,7 +399,7 @@ function isSchedulerSecretConfigured(): boolean {
 
 function verifySchedulerSecret(candidateToken: string): boolean {
   const expected = (process.env.JOB_SCHEDULER_SECRET || '').trim();
-  if (expected.length < 16 || !candidateToken) {
+  if (expected.length < 16 || !candidateToken || candidateToken.length > MAX_AUTH_TOKEN_LENGTH) {
     return false;
   }
   const a = crypto.createHash('sha256').update(candidateToken).digest();
@@ -301,10 +412,21 @@ async function requireAdminOrSchedulerAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  const clientIp = getClientIpKey(req);
+  const lockStatus = authFailureLimiter.isLimited(clientIp);
+  if (lockStatus.limited) {
+    res.setHeader('Retry-After', String(lockStatus.retryAfterSec));
+    res.status(429).json({
+      error: 'Too many failed authentication attempts. Please retry later.',
+    });
+    return;
+  }
+
   try {
     const authHeader = req.headers.authorization || '';
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
+      authFailureLimiter.consume(clientIp);
       res.status(401).json({
         error: 'Authentication required. Provide a valid Admin Firebase ID token or JOB_SCHEDULER_SECRET.',
       });
@@ -313,6 +435,7 @@ async function requireAdminOrSchedulerAuth(
 
     const token = match[1].trim();
     if (verifySchedulerSecret(token)) {
+      authFailureLimiter.reset(clientIp);
       res.locals.authMode = 'scheduler-secret';
       next();
       return;
@@ -320,16 +443,19 @@ async function requireAdminOrSchedulerAuth(
 
     const verified = await verifyAdminFirebaseIdToken(token);
     if (verified) {
+      authFailureLimiter.reset(clientIp);
       res.locals.authMode = 'firebase-admin';
       res.locals.adminUser = verified;
       next();
       return;
     }
 
+    authFailureLimiter.consume(clientIp);
     res.status(403).json({
       error: 'Invalid credentials for job scheduler.',
     });
   } catch (error) {
+    authFailureLimiter.consume(clientIp);
     console.error('Scheduler auth check failed:', error);
     res.status(401).json({ error: 'Unable to verify scheduler credentials.' });
   }
@@ -938,7 +1064,7 @@ async function runGeminiJobDiscovery(
     `- Candidate: ${params.candidateName} (${params.candidateRole})`,
     `- Experience: ${params.experienceSummary}`,
     `- Core Native iOS Skills: ${params.topSkills}`,
-    params.shippedApps ? `- Live Apple App Store Apps: ${params.shippedApps}` : '',
+    `- Live Apple App Store Track Record: 7 shipped Native iOS applications across consumer mobility, SIP VoIP calling, BLE smart-home IoT, and commerce`,
     `- Target Roles: ${params.targetRoles}`,
     `- Preferred Locations: ${params.locations}`,
     params.workMode !== 'all' ? `- Work Mode Preference: ${params.workMode}` : '',
@@ -1305,9 +1431,77 @@ function buildFallbackScheduledEmail(
 async function createApp() {
   const app = express();
   const httpServer = http.createServer(app);
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (IS_PROD) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.path.startsWith('/jobs/')) {
+      const burst = apiBurstLimiter.consume(getClientIpKey(req));
+      if (burst.limited) {
+        res.setHeader('Retry-After', String(burst.retryAfterSec));
+        res.status(429).json({
+          error: 'Too many API requests in a short window. Please retry shortly.',
+        });
+        return;
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '2mb' }));
 
+  let lastCatchupCheckMs = 0;
+
+  function triggerOpportunisticMorningCatchup(): void {
+    const smtp = getSmtpConfig();
+    if (!IS_PROD || !isSchedulerSecretConfigured() || !smtp.configured || schedulerRunInProgress) {
+      return;
+    }
+    const nowMs = Date.now();
+    if (nowMs - lastCatchupCheckMs < 60_000) {
+      return;
+    }
+    lastCatchupCheckMs = nowMs;
+
+    const history = loadSchedulerHistory();
+    const decision = shouldTriggerServerIstSchedule({
+      lastRunIstDate: history.lastLiveRunIstDate,
+    });
+    if (!decision.shouldRun) {
+      return;
+    }
+
+    console.log(
+      `[IST-Scheduler] Triggering daily job automation for ${decision.istDate} (${decision.reason})`
+    );
+    void executeScheduledJobAutomation({
+      triggerSource: 'server-cron',
+      istDate: decision.istDate,
+      autoSend: true,
+      dryRun: false,
+      maxAutoSends: 5,
+      sendSummaryEmail: true,
+    });
+  }
+
+  app.get('/api/health', (_req, res) => {
+    triggerOpportunisticMorningCatchup();
+    res.json({ ok: true });
+  });
+
   app.get('/api/public-config', (_req, res) => {
+    triggerOpportunisticMorningCatchup();
     const firebaseConfig = {
       apiKey: (process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || '').trim(),
       authDomain: (
@@ -1343,7 +1537,7 @@ async function createApp() {
     res.json({ firebaseConfig });
   });
 
-  app.get('/api/jobs/capabilities', (_req, res) => {
+  app.get('/api/jobs/capabilities', requireAdminAuth, (_req, res) => {
     const smtp = getSmtpConfig();
     const history = loadSchedulerHistory();
     res.json({
@@ -1637,6 +1831,10 @@ async function createApp() {
         res.status(400).json({ error: 'Please enter a valid HR recipient email address.' });
         return;
       }
+      if (ADMIN_EMAILS.has(toEmail.toLowerCase())) {
+        res.status(400).json({ error: 'Recipient cannot be a portfolio admin email address.' });
+        return;
+      }
 
       // Hard server-side employer protection: never allow outbound outreach to current/previous employers
       const excludedEmployers = await resolveAllExcludedEmployers(
@@ -1646,8 +1844,8 @@ async function createApp() {
         {
           company: typeof body.company === 'string' ? body.company : '',
           hrEmail: toEmail,
-          applyUrl: typeof body.applyUrl === 'string' ? body.applyUrl : '',
-          sourceUrl: typeof body.sourceUrl === 'string' ? body.sourceUrl : '',
+          applyUrl: typeof body.applyUrl === 'string' ? sanitizeHttpUrl(body.applyUrl) : '',
+          sourceUrl: typeof body.sourceUrl === 'string' ? sanitizeHttpUrl(body.sourceUrl) : '',
         },
         excludedEmployers
       );
@@ -1737,7 +1935,12 @@ async function createApp() {
     dryRun?: boolean;
     maxAutoSends?: number;
     sendSummaryEmail?: boolean;
-    triggerSource?: 'github-schedule' | 'github-manual' | 'server-cron' | 'admin-manual';
+    triggerSource?:
+      | 'github-schedule'
+      | 'github-manual'
+      | 'server-cron'
+      | 'external-cron'
+      | 'admin-manual';
     istDate?: string;
     forceRun?: boolean;
     excludedCompanies?: string[];
@@ -1771,7 +1974,9 @@ async function createApp() {
     const { istDate: currentIstDate } = getIstDateAndMinute();
     const triggerSource = body.triggerSource || 'admin-manual';
     const isAutomatedCronTrigger =
-      triggerSource === 'github-schedule' || triggerSource === 'server-cron';
+      triggerSource === 'github-schedule' ||
+      triggerSource === 'server-cron' ||
+      triggerSource === 'external-cron';
     const existingHistory = loadSchedulerHistory();
 
     if (
@@ -1811,26 +2016,26 @@ async function createApp() {
       const maxAutoSends = Math.min(Math.max(Number(body.maxAutoSends) || 5, 1), 10);
       const sendSummaryEmail = body.sendSummaryEmail !== false && !dryRun;
 
-      const candidateName = String(body.candidateName || 'Mahesh Giri').slice(0, 100);
+      const smtp = getSmtpConfig();
+      const candidateName = sanitizeEmailHeader(String(body.candidateName || 'Mahesh Giri'), 100);
       const candidateRole = 'Senior iOS Developer';
-      const candidateLocation = String(body.candidateLocation || 'Mohali, Punjab, India').slice(0, 120);
-      const candidateEmail = isValidEmailAddress(String(body.candidateEmail || ''))
-        ? String(body.candidateEmail).trim()
-        : 'maheshgiri700@gmail.com';
+      const candidateLocation = sanitizeEmailHeader(
+        String(body.candidateLocation || 'Mohali, Punjab, India'),
+        120
+      );
+      const requestedCandidateEmail = String(body.candidateEmail || '').trim();
+      const candidateEmail =
+        isValidEmailAddress(requestedCandidateEmail) &&
+        (ADMIN_EMAILS.has(requestedCandidateEmail.toLowerCase()) ||
+          requestedCandidateEmail.toLowerCase() === smtp.user.toLowerCase())
+          ? requestedCandidateEmail
+          : isValidEmailAddress(smtp.user)
+            ? smtp.user
+            : 'maheshgiri700@gmail.com';
       const linkedinUrl =
         sanitizeHttpUrl(String(body.linkedinUrl || '')) ||
         'https://www.linkedin.com/in/mahesh-g-181a802a0';
-      const shippedApps = Array.isArray(body.shippedApps) && body.shippedApps.length > 0
-        ? body.shippedApps.slice(0, 8)
-        : [
-            'ZenCabs (5.0★)',
-            'jiPBX SIP VoIP (5.0★)',
-            'jiSECURE SmartHome (4.5★)',
-            'jiSECURE SmartOffice',
-            'Homeland Group',
-            'Amartex',
-            'Tryfineline',
-          ];
+      const shippedApps: string[] = [];
       const topSkills =
         Array.isArray(body.topSkills) && body.topSkills.length > 0
           ? body.topSkills.filter((s) => !/flutter|dart|getx/i.test(String(s))).slice(0, 25)
@@ -1879,7 +2084,6 @@ async function createApp() {
         excludedEmployers,
       });
 
-      const smtp = getSmtpConfig();
       const uploadedAttachment =
         typeof body.resumeDataUrl === 'string' && body.resumeDataUrl
           ? parseResumePdfDataUrl(body.resumeDataUrl, body.resumeFileName)
@@ -2111,14 +2315,19 @@ async function createApp() {
         }
       }
 
-      // Send concise daily digest email to Mahesh so he has full visibility into automated outreach
+      // Send concise daily digest email strictly to the configured owner summary address
       let summaryEmailSent = false;
-      const summaryRecipient = (process.env.JOB_SUMMARY_EMAIL || candidateEmail).trim();
+      const envDigestEmail = (process.env.JOB_SUMMARY_EMAIL || '').trim();
+      const summaryRecipient = isValidEmailAddress(envDigestEmail)
+        ? envDigestEmail
+        : isValidEmailAddress(smtp.user)
+          ? smtp.user
+          : 'maheshgiri700@gmail.com';
       if (sendSummaryEmail && smtp.configured && isValidEmailAddress(summaryRecipient)) {
         try {
           const digestTransporter = transporter ?? createSmtpTransporter(smtp);
           const digestLines = [
-            `Hi ${candidateName},`,
+            `Hi ${sanitizeEmailHeader(candidateName, 80)},`,
             '',
             `Here is your Daily AI Job Automation summary (${new Date().toUTCString()}):`,
             '',
@@ -2129,13 +2338,16 @@ async function createApp() {
             `• Skipped (already applied earlier): ${skippedDuplicateCount}`,
             failedSendCount > 0 ? `• Failed sends (saved as drafts): ${failedSendCount}` : '',
             '',
-            `Protected / Excluded Employers Enforced: ${excludedEmployers.join(', ')}`,
+            `Protected / Excluded Employers Enforced: ${excludedEmployers
+              .map((emp) => sanitizeEmailHeader(emp, 80))
+              .join(', ')}`,
             '',
             ...(sentRecords.length > 0
               ? [
                   'AUTO-SENT APPLICATIONS:',
                   ...sentRecords.map(
-                    (r, i) => `${i + 1}. ${r.company} — ${r.roleTitle} (${r.sourceName})\n   To: ${r.hrEmail}\n   Subject: ${r.subject}`
+                    (r, i) =>
+                      `${i + 1}. ${sanitizeEmailHeader(r.company, 80)} — ${sanitizeEmailHeader(r.roleTitle, 100)} (${sanitizeEmailHeader(r.sourceName, 50)})\n   To: ${sanitizeEmailHeader(r.hrEmail, 120)}\n   Subject: ${sanitizeEmailHeader(r.subject, 160)}`
                   ),
                   '',
                 ]
@@ -2144,7 +2356,8 @@ async function createApp() {
               ? [
                   'DIRECT APPLY LINKS (No Public HR Email Listed):',
                   ...manualFollowUps.map(
-                    (m, i) => `${i + 1}. ${m.company} — ${m.roleTitle} (${m.sourceName})\n   Apply: ${m.applyUrl || 'Search on careers page'}`
+                    (m, i) =>
+                      `${i + 1}. ${sanitizeEmailHeader(m.company, 80)} — ${sanitizeEmailHeader(m.roleTitle, 100)} (${sanitizeEmailHeader(m.sourceName, 50)})\n   Apply: ${sanitizeHttpUrl(m.applyUrl) || 'Search on careers page'}`
                   ),
                   '',
                 ]
@@ -2152,7 +2365,10 @@ async function createApp() {
             ...(excludedMatches.length > 0
               ? [
                   'BLOCKED BY EMPLOYER PROTECTION:',
-                  ...excludedMatches.map((b) => `• ${b.company} (${b.reason})`),
+                  ...excludedMatches.map(
+                    (b) =>
+                      `• ${sanitizeEmailHeader(b.company, 80)} (${sanitizeEmailHeader(b.reason, 140)})`
+                  ),
                   '',
                 ]
               : []),
@@ -2183,6 +2399,7 @@ async function createApp() {
       const runSummary: SchedulerRunSummary = {
         runAt: new Date().toISOString(),
         dryRun,
+        triggerSource,
         discoveredCount: processedJobs.length,
         excludedCount: excludedMatches.length,
         excludedCompaniesBlocked: excludedMatches.map((m) => m.company),
@@ -2203,6 +2420,7 @@ async function createApp() {
         newlySentEmails,
         newlyAppliedKeys,
       });
+      const updatedHistory = loadSchedulerHistory();
 
       return {
         statusCode: 200,
@@ -2210,6 +2428,7 @@ async function createApp() {
           ok: true,
           istDate: currentIstDate,
           runSummary,
+          runHistory: updatedHistory.runs,
           jobs: processedJobs,
           sources,
           excludedEmployersUsed: excludedEmployers,
@@ -2237,6 +2456,14 @@ async function createApp() {
   }
 
   app.post('/api/jobs/scheduled-run', requireAdminOrSchedulerAuth, async (req, res) => {
+    const runLimit = scheduledRunLimiter.consume(getClientIpKey(req));
+    if (runLimit.limited) {
+      res.setHeader('Retry-After', String(runLimit.retryAfterSec));
+      res.status(429).json({
+        error: 'Scheduled automation rate limit reached. Please wait a few minutes before retrying.',
+      });
+      return;
+    }
     const result = await executeScheduledJobAutomation((req.body ?? {}) as ScheduledRunRequestBody);
     res.status(result.statusCode).json(result.payload);
   });
@@ -2247,42 +2474,32 @@ async function createApp() {
       return;
     }
 
-    const checkAndRunIstSchedule = async () => {
-      if (schedulerRunInProgress) return;
-      const history = loadSchedulerHistory();
-      const decision = shouldTriggerServerIstSchedule({
-        lastRunIstDate: history.lastLiveRunIstDate,
-      });
-      if (!decision.shouldRun) {
-        return;
-      }
-
-      console.log(
-        `[IST-Scheduler] Triggering daily job automation for ${decision.istDate} (${decision.reason})`
-      );
-      await executeScheduledJobAutomation({
-        triggerSource: 'server-cron',
-        istDate: decision.istDate,
-        autoSend: true,
-        dryRun: false,
-        maxAutoSends: 5,
-        sendSummaryEmail: true,
-      });
-    };
-
     const bootTimer = setTimeout(() => {
-      void checkAndRunIstSchedule();
+      triggerOpportunisticMorningCatchup();
     }, 25_000);
     bootTimer.unref?.();
 
     const intervalTimer = setInterval(() => {
-      void checkAndRunIstSchedule();
+      triggerOpportunisticMorningCatchup();
     }, 120_000);
     intervalTimer.unref?.();
   }
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
+  });
+
+  app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
+      return;
+    }
+    if (req.path.startsWith('/api')) {
+      console.error('Unhandled API error:', err);
+      res.status(500).json({ error: 'Internal server error.' });
+      return;
+    }
+    next(err);
   });
 
   if (!IS_PROD) {

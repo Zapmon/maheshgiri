@@ -35,6 +35,7 @@ import {
   extractPortfolioSkillList,
   isValidEmailAddress,
   loadJobAutomationStore,
+  mergeRunSummaries,
   mergeScheduledJobsIntoQueue,
   normalizeJobOpportunity,
   parseImportedJobAutomationStore,
@@ -208,10 +209,19 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
     saveJobAutomationStore(store);
   }, [store]);
 
-  // Detect live backend capabilities (Gemini Search + SMTP + Scheduler)
+  // Detect live backend capabilities (requires authenticated admin session)
   useEffect(() => {
+    if (!user) {
+      return;
+    }
     let active = true;
-    fetch('/api/jobs/capabilities')
+    user
+      .getIdToken()
+      .then((idToken) =>
+        fetch('/api/jobs/capabilities', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        })
+      )
       .then(async (res) => {
         if (!res.ok) throw new Error('Capabilities unavailable');
         const data = (await res.json()) as {
@@ -251,7 +261,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [user?.uid]);
 
   const syncSchedulerHistory = async (options?: { silent?: boolean }) => {
     const silent = Boolean(options?.silent);
@@ -280,27 +290,24 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       }
 
       const incomingJobs = Array.isArray(payload.jobs) ? payload.jobs : [];
-      const latestServerRun = Array.isArray(payload.runs) && payload.runs[0] ? payload.runs[0] : null;
+      const incomingRuns = Array.isArray(payload.runs) ? payload.runs : [];
+      const latestServerRun = incomingRuns[0] ?? null;
       const incomingSources = Array.isArray(payload.sources) ? payload.sources : [];
 
-      let addedCount = 0;
-      let updatedCount = 0;
-      let newestId: string | null = null;
+      const previewMerge = mergeScheduledJobsIntoQueue(store.jobs, incomingJobs);
 
-      if (incomingJobs.length > 0 || latestServerRun) {
+      if (incomingJobs.length > 0 || incomingRuns.length > 0) {
         setStore((prev) => {
           const merged = mergeScheduledJobsIntoQueue(prev.jobs, incomingJobs);
-          addedCount = merged.addedCount;
-          updatedCount = merged.updatedCount;
-          newestId = merged.newestAddedId;
-
+          const combinedRuns = mergeRunSummaries(prev.runHistory, incomingRuns);
           const latestRun =
-            latestServerRun &&
+            combinedRuns[0] ??
+            (latestServerRun &&
             (!prev.lastSchedulerRun ||
               new Date(latestServerRun.runAt).getTime() >=
                 new Date(prev.lastSchedulerRun.runAt).getTime())
               ? latestServerRun
-              : prev.lastSchedulerRun ?? null;
+              : prev.lastSchedulerRun ?? null);
 
           return {
             ...prev,
@@ -308,17 +315,22 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
             lastSearchAt: latestServerRun?.runAt || prev.lastSearchAt,
             lastSources: incomingSources.length > 0 ? incomingSources : prev.lastSources,
             lastSchedulerRun: latestRun,
+            runHistory: combinedRuns,
           };
         });
       }
 
-      if (newestId) {
-        setSelectedJobId(newestId);
+      if (!silent && incomingJobs.length > 0) {
+        setQueueFilter('all');
+        setQueueSearch('');
+      }
+      if (previewMerge.newestAddedId) {
+        setSelectedJobId(previewMerge.newestAddedId);
       }
       if (!silent) {
         onNotify(
-          addedCount > 0 || updatedCount > 0
-            ? `Synced ${addedCount} new job opening${addedCount === 1 ? '' : 's'} from server cron history.`
+          previewMerge.addedCount > 0 || previewMerge.updatedCount > 0
+            ? `Synced ${previewMerge.addedCount} new and ${previewMerge.updatedCount} updated job opening${previewMerge.addedCount + previewMerge.updatedCount === 1 ? '' : 's'} from server cron history.`
             : incomingJobs.length > 0
               ? 'Pipeline is already up to date with the latest cron run.'
               : 'No recent cron run jobs cached on this server instance yet—click Dry Run (Preview) to load today’s openings.'
@@ -554,7 +566,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           candidateRole: content.profile.role,
           experienceSummary,
           topSkills: portfolioSkills.slice(0, 25),
-          shippedApps: content.liveApps.map((app) => `${app.name} (${app.category})`),
+          shippedApps: [],
           excludedCompanies: activeExcludedEmployers,
         }),
       });
@@ -620,6 +632,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       }));
 
       if (createdJobs[0]) {
+        setQueueFilter('all');
+        setQueueSearch('');
         setSelectedJobId(createdJobs[0].id);
       }
 
@@ -703,7 +717,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           experienceHighlights: content.experience.map(
             (exp) => `${exp.role} at ${exp.company} (${exp.period}): ${exp.highlight}`
           ),
-          shippedApps: content.liveApps.map((app) => `${app.name} (${app.category})`),
+          shippedApps: [],
           topSkills: portfolioSkills.slice(0, 25),
           resumeDataUrl: cloudAssets.resumePdf?.dataUrl || undefined,
           resumeFileName: resolvedResumeFileName,
@@ -713,6 +727,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
       const payload = await safeReadJson<{
         ok?: boolean;
         runSummary?: SchedulerRunSummary;
+        runHistory?: SchedulerRunSummary[];
         jobs?: Array<Partial<JobOpportunity>>;
         sources?: JobSourceCitation[];
         notice?: string | null;
@@ -723,30 +738,41 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         throw new Error(payload.error || `Scheduled run failed (${response.status}).`);
       }
 
+      const s = payload.runSummary;
       if (payload.notice) {
         setPanelNotice(payload.notice);
+      } else if (s && s.discoveredCount === 0) {
+        setPanelNotice(
+          'This scheduler run returned 0 matching Native iOS openings for your current filters. See the Recent Scheduler Runs log below for details.'
+        );
       }
 
       const incoming = Array.isArray(payload.jobs) ? payload.jobs : [];
-      let newestAddedId: string | null = null;
+      const incomingRunList = [
+        ...(Array.isArray(payload.runHistory) ? payload.runHistory : []),
+        ...(s ? [s] : []),
+      ];
+      const previewMerge = mergeScheduledJobsIntoQueue(store.jobs, incoming);
       const nowIso = new Date().toISOString();
+
       setStore((prev) => {
         const merged = mergeScheduledJobsIntoQueue(prev.jobs, incoming);
-        newestAddedId = merged.newestAddedId;
         return {
           ...prev,
           jobs: merged.jobs,
           lastSearchAt: nowIso,
           lastSources: Array.isArray(payload.sources) ? payload.sources : prev.lastSources,
-          lastSchedulerRun: payload.runSummary ?? prev.lastSchedulerRun ?? null,
+          lastSchedulerRun: s ?? prev.lastSchedulerRun ?? null,
+          runHistory: mergeRunSummaries(prev.runHistory, incomingRunList),
         };
       });
 
-      if (newestAddedId) {
-        setSelectedJobId(newestAddedId);
+      setQueueFilter('all');
+      setQueueSearch('');
+      if (previewMerge.newestAddedId) {
+        setSelectedJobId(previewMerge.newestAddedId);
       }
 
-      const s = payload.runSummary;
       if (s) {
         onNotify(
           dryRun
@@ -793,7 +819,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
               experienceHighlights: content.experience.map(
                 (exp) => `${exp.role} at ${exp.company} (${exp.period}): ${exp.highlight}`
               ),
-              shippedApps: content.liveApps.map((a) => `${a.name} (${a.category})`),
+              shippedApps: [],
               skills: portfolioSkills,
             },
             tone: store.preferences.emailTone,
@@ -1773,6 +1799,61 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
           </div>
         )}
 
+        {(store.runHistory ?? []).length > 0 && (
+          <div className="mt-3 rounded-lg bg-slate-50/70 dark:bg-slate-900/40 border border-slate-200/70 dark:border-slate-800/70 px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800/70">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Recent Scheduler Runs ({Math.min((store.runHistory ?? []).length, 5)})
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Tracks manual runs, dry previews, and daily cron executions
+              </span>
+            </div>
+            <ul className="divide-y divide-slate-200/60 dark:divide-slate-800/60 text-xs tabular-nums">
+              {(store.runHistory ?? []).slice(0, 5).map((run) => {
+                const triggerLabel =
+                  run.triggerSource === 'github-schedule'
+                    ? 'GitHub Cron'
+                    : run.triggerSource === 'github-manual'
+                      ? 'GitHub Manual'
+                      : run.triggerSource === 'server-cron'
+                        ? 'Server Cron'
+                        : run.triggerSource === 'external-cron'
+                          ? 'External Cron'
+                          : 'Admin Manual';
+                return (
+                  <li
+                    key={`${run.runAt}-${run.dryRun ? 'dry' : 'live'}`}
+                    className="py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-700 dark:text-slate-300">
+                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                        {new Date(run.runAt).toLocaleString()}
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-[11px] font-medium text-[#0066CC] dark:text-sky-400">
+                        {triggerLabel} ({run.dryRun ? 'Dry Run' : 'Live'})
+                      </span>
+                      {run.notice && (
+                        <span className="text-[11px] text-amber-700 dark:text-amber-400 truncate max-w-md">
+                          · {run.notice}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 shrink-0">
+                      {run.discoveredCount} found ·{' '}
+                      <strong className="text-emerald-700 dark:text-emerald-400">
+                        {run.autoSentCount} sent
+                      </strong>{' '}
+                      · {run.excludedCount} blocked · {run.skippedNoEmailCount} portal-only
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+
         {latestGithubRun && (
           <div className="mt-3 rounded-lg bg-slate-50/70 dark:bg-slate-900/40 border border-slate-200/70 dark:border-slate-800/70 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
             <span className="inline-flex flex-wrap items-center gap-2">
@@ -1825,27 +1906,35 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
         {showCronSetup && (
           <div className="mt-4 rounded-xl bg-slate-950 text-slate-200 border border-slate-800 p-4 text-xs space-y-2 leading-relaxed">
             <p className="font-semibold text-white">
-              Automatic Daily Run Around 9:00 AM IST (GitHub 3x Staggered Cron + Server Backup)
+              Automatic Daily Run at 9:00 AM IST (Reliable External Cron + GitHub Actions)
             </p>
-            <ol className="list-decimal list-inside space-y-1 text-slate-300">
+            <ol className="list-decimal list-inside space-y-1.5 text-slate-300">
               <li>
-                Republish this app in AI Studio and push the updated{' '}
-                <code className="text-sky-300">.github/workflows/job-scheduler.yml</code> to GitHub{' '}
-                <code className="text-sky-300">main</code>. It now schedules 3 off-peak slots
-                (<strong>8:41, 9:01, and 9:23 AM IST</strong>) with once-per-day deduplication.
+                <strong>Republish this app in AI Studio</strong> first so the live server runs the
+                latest scheduler, run history tracking, and human outreach templates.
               </li>
               <li>
-                Confirm <code className="text-sky-300">JOB_SCHEDULER_SECRET</code> matches in both{' '}
-                <strong>AI Studio → Settings → Secrets</strong> and{' '}
-                <strong>Zapmon/maheshgiri → Settings → Secrets → Actions</strong>, and verify under
-                GitHub <strong>Actions</strong> that the workflow is enabled.
+                In GitHub{' '}
+                <strong>Zapmon/maheshgiri → Actions → Daily AI Job Automation &amp; Auto-Send</strong>,
+                open the <code className="text-sky-300">...</code> menu and click{' '}
+                <strong>Disable workflow</strong> → <strong>Enable workflow</strong> so GitHub
+                re-registers the 3 IST cron slots (<strong>8:41, 9:01, and 9:23 AM IST</strong>).
               </li>
               <li>
-                For guaranteed exact-minute 9:00 AM IST firing even if GitHub Actions delays a cron,
-                you can add a free daily 9:00 AM IST webhook (e.g. cron-job.org) calling{' '}
-                <code className="text-sky-300">POST /api/jobs/scheduled-run</code> with{' '}
-                <code className="text-sky-300">Authorization: Bearer &lt;JOB_SCHEDULER_SECRET&gt;</code>;
-                the built-in server IST check also catches up between 9:00–11:59 AM IST whenever awake.
+                <strong>100% Reliable 9:00 AM IST Trigger (Recommended):</strong> Because GitHub
+                Actions’ free shared cron queue can drop scheduled slots and Cloud Run sleeps when
+                idle, create a free daily <strong>09:00 Asia/Kolkata</strong> job on{' '}
+                <code className="text-sky-300">cron-job.org</code> sending{' '}
+                <code className="text-sky-300">
+                  POST https://mahesh-giri-senior-ios-flutter-developer.ai.studio/api/jobs/scheduled-run
+                </code>{' '}
+                with header{' '}
+                <code className="text-sky-300">Authorization: Bearer &lt;JOB_SCHEDULER_SECRET&gt;</code>{' '}
+                and JSON body{' '}
+                <code className="text-sky-300">
+                  {`{"triggerSource":"external-cron","autoSend":true,"dryRun":false,"maxAutoSends":5,"sendSummaryEmail":true}`}
+                </code>
+                .
               </li>
             </ol>
           </div>
@@ -2104,8 +2193,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                 No job leads in this view yet
               </p>
               <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400 max-w-xs mx-auto">
-                Click <strong>Find Matching Jobs</strong> to search live openings for your iOS &amp;
-                Flutter stack, or add a specific hiring company manually.
+                Click <strong>Find Matching Jobs</strong> to search live openings for your Native iOS
+                stack, or add a specific hiring company manually.
               </p>
             </div>
           ) : (
@@ -2199,8 +2288,8 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                 Select a job lead to inspect and customize the HR email
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                Every outreach email is tailored to the target company using your live portfolio
-                apps, Swift/Flutter experience, and Resume PDF.
+                Every outreach email is tailored to the target company using your shipped iOS work,
+                Swift / SwiftUI experience, and Resume PDF.
               </p>
             </div>
           ) : (
@@ -2817,7 +2906,7 @@ export function AdminJobsPanel({ onNotify }: AdminJobsPanelProps) {
                   rows={3}
                   value={manualSummary}
                   onChange={(e) => setManualSummary(e.target.value)}
-                  placeholder="Paste key requirements (SwiftUI, BLE, VoIP, Flutter, etc.) so the email highlights matching projects…"
+                  placeholder="Paste key requirements (SwiftUI, BLE, VoIP, Combine, etc.) so the email highlights matching engineering experience…"
                   className={`${ADMIN_INPUT_CLASS} mt-1.5 text-xs resize-y`}
                 />
               </div>

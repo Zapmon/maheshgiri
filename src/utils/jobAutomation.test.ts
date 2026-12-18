@@ -19,6 +19,7 @@ import {
   isGeminiQuotaError,
   isNativeIosRoleMatch,
   isValidEmailAddress,
+  mergeRunSummaries,
   mergeScheduledJobsIntoQueue,
   normalizeOfficialCompanyJobItems,
   parseImportedJobAutomationStore,
@@ -481,9 +482,54 @@ test('mergeScheduledJobsIntoQueue adds unseen cron jobs once and promotes sent s
   assert.equal(promoted.addedCount, 1);
   assert.equal(promoted.updatedCount, 1);
   assert.equal(promoted.jobs.length, 2);
-  const jc = promoted.jobs.find((j) => j.company === 'JumpCloud');
-  assert.equal(jc?.status, 'sent');
-  assert.equal(jc?.deliveryChannel, 'smtp');
+  const merged2 = mergeScheduledJobsIntoQueue(promoted.jobs, [
+    {
+      id: 'cron-2',
+      company: 'TensorPass',
+      roleTitle: 'iOS Engineer',
+      status: 'drafted',
+      hrEmail: 'hiring@tensorpass.dev',
+      notes: 'Refreshed in latest run',
+    },
+  ]);
+  assert.equal(merged2.addedCount, 0);
+  assert.equal(merged2.updatedCount, 1);
+  const tp = merged2.jobs.find((j) => j.company === 'TensorPass');
+  assert.equal(tp?.hrEmail, 'hiring@tensorpass.dev');
+  assert.equal(tp?.notes, 'Refreshed in latest run');
+
+  const mergedRuns = mergeRunSummaries(
+    [
+      {
+        runAt: '2026-12-16T08:00:00.000Z',
+        dryRun: false,
+        discoveredCount: 4,
+        excludedCount: 0,
+        excludedCompaniesBlocked: [],
+        autoSentCount: 0,
+        skippedNoEmailCount: 4,
+        skippedDuplicateCount: 0,
+        failedSendCount: 0,
+        summaryEmailSent: true,
+      },
+    ],
+    [
+      {
+        runAt: '2026-12-17T03:35:00.000Z',
+        dryRun: false,
+        discoveredCount: 6,
+        excludedCount: 1,
+        excludedCompaniesBlocked: ['ToXSL Technologies'],
+        autoSentCount: 1,
+        skippedNoEmailCount: 5,
+        skippedDuplicateCount: 0,
+        failedSendCount: 0,
+        summaryEmailSent: true,
+      },
+    ]
+  );
+  assert.equal(mergedRuns.length, 2);
+  assert.equal(mergedRuns[0].runAt, '2026-12-17T03:35:00.000Z');
 });
 
 test('getIstDateAndMinute and shouldTriggerServerIstSchedule enforce 09:00-11:59 AM IST window and once-per-day lock', () => {

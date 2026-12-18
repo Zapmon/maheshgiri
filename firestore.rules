@@ -53,7 +53,11 @@ service cloud.firestore {
     function isBoundedStringList(listVal, maxItems) {
       return listVal is list &&
         listVal.size() <= maxItems &&
-        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 400));
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 400)) &&
+        (listVal.size() <= 1 || (listVal[1] is string && listVal[1].size() <= 400)) &&
+        (listVal.size() <= 2 || (listVal[2] is string && listVal[2].size() <= 400)) &&
+        (listVal.size() <= 3 || (listVal[3] is string && listVal[3].size() <= 400)) &&
+        (listVal.size() <= 4 || (listVal[4] is string && listVal[4].size() <= 400));
     }
 
     function isValidMetricItem(metric) {
@@ -68,7 +72,14 @@ service cloud.firestore {
     function isValidProofMetricsList(metrics) {
       return metrics is list &&
         metrics.size() <= 8 &&
-        (metrics.size() == 0 || isValidMetricItem(metrics[0]));
+        (metrics.size() == 0 || isValidMetricItem(metrics[0])) &&
+        (metrics.size() <= 1 || isValidMetricItem(metrics[1])) &&
+        (metrics.size() <= 2 || isValidMetricItem(metrics[2])) &&
+        (metrics.size() <= 3 || isValidMetricItem(metrics[3])) &&
+        (metrics.size() <= 4 || isValidMetricItem(metrics[4])) &&
+        (metrics.size() <= 5 || isValidMetricItem(metrics[5])) &&
+        (metrics.size() <= 6 || isValidMetricItem(metrics[6])) &&
+        (metrics.size() <= 7 || isValidMetricItem(metrics[7]));
     }
 
     // =========================================================================

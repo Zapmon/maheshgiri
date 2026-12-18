@@ -80,3 +80,18 @@ test('Dirty Dozen: no blanket public allow list without published guard', () => 
   assert.doesNotMatch(rulesText, /allow list:\s*if isSignedIn\(\);/);
   assert.match(rulesText, /allow list: if existing\(\)\.published == true \|\| isAdmin\(\);/);
 });
+
+test('array helpers validate multiple indices rather than only index 0', () => {
+  const boundedFn = rulesText.slice(
+    rulesText.indexOf('function isBoundedStringList'),
+    rulesText.indexOf('function isValidMetricItem')
+  );
+  assert.ok(boundedFn.includes('listVal[4]'), 'isBoundedStringList must validate through index 4');
+
+  const metricsFn = rulesText.slice(
+    rulesText.indexOf('function isValidProofMetricsList'),
+    rulesText.indexOf('function isValidPortfolioProfile')
+  );
+  assert.ok(metricsFn.includes('isValidMetricItem(metrics[7])'), 'isValidProofMetricsList must validate through index 7');
+});
+
